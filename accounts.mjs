@@ -44,10 +44,6 @@ function equal(a, b) {
   for (let n = 0; n < a.length; n++) mismatch |= a.charCodeAt(n) ^ b.charCodeAt(n);
   return mismatch === 0;
 }
-function cookie(request, value, seconds) {
-  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
-  return 'oz_session=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + seconds + secure;
-}
 function publicDome(row) {
   return { id: row.id, name: row.name, slot: row.slot, ...JSON.parse(row.dome) };
 }
@@ -56,13 +52,10 @@ export async function accountApi(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
-  if (method !== 'GET' && request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) {
-    return error('同じサイトから操作してください。', 403);
-  }
   const db = env.DB;
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   const now = Date.now();
-  const raw = /(?:^|;\s*)oz_session=([a-f0-9-]{36})(?:;|$)/.exec(request.headers.get('Cookie') || '')?.[1];
+  const raw = /^Bearer ([a-f0-9-]{36})$/.exec(request.headers.get('Authorization') || '')?.[1];
   const token = raw ? await digest(raw) : '';
   const me = token ? await query('SELECT users.* FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>?', token, now).first() : null;
   if (method === 'POST' && ['/api/register', '/api/login'].includes(path)) {
@@ -92,7 +85,7 @@ export async function accountApi(request, env) {
       query('DELETE FROM auth_limits WHERE window<?', window - 60),
       query('INSERT INTO sessions VALUES (?,?,?)', await digest(session), row.id, now + 14 * day)
     ]);
-    return json({ dome: publicDome(row), avatar: row.avatar_config ? row.avatar_version : null }, 200, { 'Set-Cookie': cookie(request, session, 14 * 86400) });
+    return json({ token: session, dome: publicDome(row), avatar: row.avatar_config ? row.avatar_version : null });
   }
   if (method === 'GET' && path === '/api/me') return json(me ? { dome: publicDome(me), avatar: me.avatar_config ? me.avatar_version : null } : null);
   const invite = url.searchParams.get('invite');
@@ -120,7 +113,7 @@ export async function accountApi(request, env) {
   if (!me) return error('ログインしてください。', 401);
   if (path === '/api/logout' && method === 'POST') {
     await query('DELETE FROM sessions WHERE token=?', token).run();
-    return json({}, 200, { 'Set-Cookie': cookie(request, '', 0) });
+    return json({});
   }
   if (path === '/api/dome' && method === 'PUT') {
     const { transparent, objects: items } = await read(request, 12000);

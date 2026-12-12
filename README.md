@@ -1,20 +1,17 @@
 ﻿# AIRCITY
 
-巨大な尖塔のある中央広場から、透明な管を通って浮遊ドームへ移動する 3D 仮想都市です。WASD とマウスで探索し、Space でジャンプ、Shift でダッシュ、E でドーム設定を開きます。中央広場の北口（X 0 / Z −66）から自分のドームへ移動できます。招待リンクを開いた参加者は入場すると招待先への管に乗ります。
+中央の尖塔を囲む円形デッキから、透明な管で浮遊ドームへ移動する3D仮想都市です。WASD とマウスで探索し、Space でジャンプ、Shift でダッシュ、E でドーム設定を開きます。
 
-公開するフロントエンドは `public/index.html` の1ファイルです。JavaScript、CSS、Three.js を内蔵しています。Cloudflare Workers が HTML と API を配信し、D1 がアカウント、設定、オブジェクト、招待、画像 URL を保存します。WebRTC の接続情報は Durable Objects が中継します。背景透過 PNG の実体は ImgBB に保存します。画像 URL を知っている人は画像を閲覧できます。
+## Cloudflare API を公開する
 
-## Cloudflare に公開する
-
-PowerShell から次のコマンドを実行します。
+Cloudflare Worker はアカウント、ドーム、アバターと WebRTC の API を提供します。D1 にアカウントと設定を保存し、アバターの画像は ImgBB に保存します。公開フロントエンドは GitHub Pages から配信します。
 
 ```powershell
 npm install
 npx wrangler login
-npx wrangler d1 create aircity
 ```
 
-作成時に表示される ID を `wrangler.jsonc` の `database_id` に設定してから、次を実行します。
+既存の D1 は `wrangler.jsonc` に設定済みです。別の Cloudflare アカウントを使う場合は、そのアカウントで D1 を作成して `database_id` を差し替えてください。既定では `https://minatopi.github.io` が API に接続できます。GitHub Pages のカスタムドメインを使う場合は `FRONTEND_ORIGINS` にそのオリジンを指定してください。
 
 ```powershell
 npx wrangler d1 migrations apply DB --remote
@@ -22,14 +19,16 @@ npx wrangler secret put IMGBB_API_KEY
 npm run deploy
 ```
 
-参加者には Worker の公開 URL を共有します。ルームを分ける場合は URL に `?room=example` を付けます。必要に応じて TURN リレーの `TURN_URL`、`TURN_USERNAME`、`TURN_CREDENTIAL` を Worker のシークレットに設定できます。
+## GitHub Pages に公開する
 
-## ローカルで確認する
+1. デプロイ時に出力された Worker URL を、ルートの `index.html` の `<meta name="aircity-api" content="">` に設定します。URL は `https://<worker>.<subdomain>.workers.dev` の形式です。
+2. GitHub の **Settings → Pages** で **Deploy from a branch** を選び、`main` の `/ (root)` を公開元にします。
+3. Pages の公開 URL で「新規登録」または「ログイン」を選びます。`aircity-api` が空の場合は、その画面の「サーバー接続先」からブラウザごとに Worker URL を設定できます。
 
-```powershell
-npm install
-npx wrangler d1 migrations apply DB --local
-npm run dev
-```
+中央広場の北口（X 0 / Z −66）から個人ドームに移動できます。招待リンクを開いた参加者は、入場すると招待先へ向かう管に乗ります。WebRTC のルームを分けたい場合は URL に `?room=example` を付けます。
 
-画像アップロードも試す場合は `.dev.vars` に `IMGBB_API_KEY=...` を設定します。ローカル開発中に使う D1 と Durable Objects は Wrangler のエミュレーションです。画像アップロードは実際の ImgBB を使用します。
+## ローカルで試す
+
+Worker を `npm run dev` で起動し、別のサーバーから `index.html` を配信します。例えば `npx serve . -l 3000` で配信する場合は、`FRONTEND_ORIGINS` に `http://localhost:3000` を追加し、「サーバー接続先」に Worker のローカル URL を設定します。最初に `npx wrangler d1 migrations apply DB --local` を実行してください。
+
+画像アップロードも試す場合は `.dev.vars` に `IMGBB_API_KEY` を設定します。画像 URL を知っている人は画像を閲覧できます。

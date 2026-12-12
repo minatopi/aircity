@@ -78,25 +78,48 @@ export class Room {
     });
   }
 }
+function allowedOrigin(origin, env) {
+  return origin && (env.FRONTEND_ORIGINS || '').split(',').some(value => value.trim() === origin);
+}
+
+async function dispatch(request, env, url) {
+  if (url.pathname.startsWith('/rtc/')) {
+    const room = url.searchParams.get('room') || 'commons';
+    if (!/^[a-zA-Z0-9_-]{1,48}$/.test(room)) return json({}, 400);
+    return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(request);
+  }
+  try {
+    return await accountApi(request, env);
+  } catch (error) {
+    if (error instanceof SyntaxError || /^Missing body|^Body too large/.test(error.message)) {
+      return json({ error: 'リクエストが無効です。' }, 400);
+    }
+    console.error(error);
+    return json({ error: '保存サービスに接続できません。' }, 500);
+  }
+}
+
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    if (url.pathname.startsWith('/rtc/')) {
-      const room = url.searchParams.get('room') || 'commons';
-      if (!/^[a-zA-Z0-9_-]{1,48}$/.test(room)) return json({}, 400);
-      return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(request);
+    if (!/^\/(?:api|rtc)\//.test(url.pathname)) return json({}, 404);
+    const origin = request.headers.get('Origin');
+    if (origin && !allowedOrigin(origin, env)) {
+      return new Response(null, { status: 403, headers: { Vary: 'Origin' } });
     }
-    if (url.pathname.startsWith('/api/')) {
-      try {
-        return await accountApi(request, env);
-      } catch (error) {
-        if (error instanceof SyntaxError || /^Missing body|^Body too large/.test(error.message)) {
-          return json({ error: 'リクエストが無効です。' }, 400);
-        }
-        console.error(error);
-        return json({ error: '保存サービスに接続できません。' }, 500);
+    const response = request.method === 'OPTIONS'
+      ? new Response(null, { status: 204 })
+      : await dispatch(request, env, url);
+    const headers = new Headers(response.headers);
+    headers.append('Vary', 'Origin');
+    if (origin) {
+      headers.set('Access-Control-Allow-Origin', origin);
+      if (request.method === 'OPTIONS') {
+        headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+        headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
+        headers.set('Access-Control-Max-Age', '600');
       }
     }
-    return env.ASSETS.fetch(request);
+    return new Response(response.body, { status: response.status, headers });
   }
 };
