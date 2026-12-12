@@ -1,4 +1,4 @@
-﻿# AIRCITY
+# AIRCITY
 
 中央の尖塔を囲む円形デッキから、透明な管で浮遊ドームへ移動する3D仮想都市です。WASD とマウスで探索し、Space でジャンプ、Shift でダッシュ、E でドーム設定を開きます。
 
@@ -23,7 +23,7 @@ npm run deploy
 
 1. デプロイ時に出力された Worker URL を、ルートの `index.html` の `<meta name="aircity-api" content="">` に設定します。URL は `https://<worker>.<subdomain>.workers.dev` の形式です。
 2. GitHub の **Settings → Pages** で **Deploy from a branch** を選び、`main` の `/ (root)` を公開元にします。
-3. Pages の公開 URL で「新規登録」または「ログイン」を選びます。`aircity-api` が空の場合は、その画面の「サーバー接続先」からブラウザごとに Worker URL を設定できます。
+3. Pages の公開 URL で「新規登録」または「ログイン」を選びます。入場にはログインが必要です。新規登録ではユーザー名とパスワードをそれぞれ5文字以上にしてください。`aircity-api` が空の場合は、その画面の「サーバー接続先」からブラウザごとに Worker URL を設定できます。
 
 中央広場の北口（X 0 / Z −66）から個人ドームに移動できます。招待リンクを開いた参加者は、入場すると招待先へ向かう管に乗ります。WebRTC のルームを分けたい場合は URL に `?room=example` を付けます。
 

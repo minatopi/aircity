@@ -48,6 +48,17 @@ function publicDome(row) {
   return { id: row.id, name: row.name, slot: row.slot, ...JSON.parse(row.dome) };
 }
 
+async function sessionHash(request) {
+  const raw = /^Bearer ([a-f0-9-]{36})$/.exec(request.headers.get('Authorization') || '')?.[1];
+  return raw ? digest(raw) : '';
+}
+
+export async function hasSession(request, env) {
+  const token = await sessionHash(request);
+  return Boolean(token && await env.DB.prepare('SELECT 1 FROM sessions WHERE token=? AND expires>?')
+    .bind(token, Date.now()).first());
+}
+
 export async function accountApi(request, env) {
   const url = new URL(request.url);
   const path = url.pathname;
@@ -55,8 +66,7 @@ export async function accountApi(request, env) {
   const db = env.DB;
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   const now = Date.now();
-  const raw = /^Bearer ([a-f0-9-]{36})$/.exec(request.headers.get('Authorization') || '')?.[1];
-  const token = raw ? await digest(raw) : '';
+  const token = await sessionHash(request);
   const me = token ? await query('SELECT users.* FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>?', token, now).first() : null;
   if (method === 'POST' && ['/api/register', '/api/login'].includes(path)) {
     const client = request.headers.get('CF-Connecting-IP') || 'local';
@@ -64,16 +74,17 @@ export async function accountApi(request, env) {
     const limit = await query('INSERT INTO auth_limits VALUES (?, ?, 1) ON CONFLICT(client) DO UPDATE SET hits=CASE WHEN window=excluded.window THEN hits+1 ELSE 1 END, window=excluded.window RETURNING hits', await digest(client), window).first();
     if (limit.hits > 12) return error('時間をおいて再試行してください。', 429);
     const { name, password } = await read(request, 2048);
-    if (typeof name !== 'string' || !/^[a-zA-Z0-9_-]{3,24}$/.test(name) ||
-        typeof password !== 'string' || password.length < 10 || password.length > 128) {
-      return error('ユーザー名は英数字・_・-で3〜24文字、パスワードは10〜128文字です。');
+    const minimum = path.endsWith('/register') ? 5 : 1;
+    if (typeof name !== 'string' || Array.from(name.trim()).length < minimum ||
+        typeof password !== 'string' || Array.from(password).length < minimum) {
+      return error(minimum === 5 ? 'ユーザー名とパスワードはそれぞれ5文字以上です。' : 'ユーザー名とパスワードを入力してください。');
     }
-    let row = await query('SELECT * FROM users WHERE name=?', name).first();
+    let row = await query('SELECT * FROM users WHERE name=?', name.trim()).first();
     if (path.endsWith('/register')) {
       if (row) return error('そのユーザー名は使用されています。', 409);
       const id = crypto.randomUUID(), salt = crypto.randomUUID();
       row = await query('INSERT INTO users(id,name,salt,password_hash) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING RETURNING *',
-        id, name, salt, await passwordHash(password, salt)).first();
+        id, name.trim(), salt, await passwordHash(password, salt)).first();
       if (!row) return error('そのユーザー名は使用されています。', 409);
     } else {
       const hash = await passwordHash(password, row?.salt || 'unknown-account');
@@ -90,6 +101,7 @@ export async function accountApi(request, env) {
   if (method === 'GET' && path === '/api/me') return json(me ? { dome: publicDome(me), avatar: me.avatar_config ? me.avatar_version : null } : null);
   const invite = url.searchParams.get('invite');
   if (method === 'GET' && path === '/api/visit' && uuid.test(invite || '')) {
+    if (!me) return error('ログインしてください。', 401);
     const row = await query('SELECT users.* FROM invites JOIN users ON owner=users.id WHERE token=? AND expires>?', invite, now).first();
     return row ? json(publicDome(row)) : error('招待の期限が切れています。', 404);
   }

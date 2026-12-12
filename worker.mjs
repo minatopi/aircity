@@ -1,4 +1,4 @@
-import { accountApi } from './accounts.mjs';
+import { accountApi, hasSession } from './accounts.mjs';
 
 const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
 export class Room {
@@ -84,6 +84,9 @@ function allowedOrigin(origin, env) {
 
 async function dispatch(request, env, url) {
   if (url.pathname.startsWith('/rtc/')) {
+    if (request.method === 'POST' && url.pathname === '/rtc/join' && !await hasSession(request, env)) {
+      return json({ error: 'ログインしてください。' }, 401);
+    }
     const room = url.searchParams.get('room') || 'commons';
     if (!/^[a-zA-Z0-9_-]{1,48}$/.test(room)) return json({}, 400);
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(request);
