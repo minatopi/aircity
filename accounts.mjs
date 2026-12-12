@@ -74,10 +74,13 @@ export async function accountApi(request, env) {
     const limit = await query('INSERT INTO auth_limits VALUES (?, ?, 1) ON CONFLICT(client) DO UPDATE SET hits=CASE WHEN window=excluded.window THEN hits+1 ELSE 1 END, window=excluded.window RETURNING hits', await digest(client), window).first();
     if (limit.hits > 12) return error('時間をおいて再試行してください。', 429);
     const { name, password } = await read(request, 2048);
-    const minimum = path.endsWith('/register') ? 5 : 1;
-    if (typeof name !== 'string' || Array.from(name.trim()).length < minimum ||
-        typeof password !== 'string' || Array.from(password).length < minimum) {
-      return error(minimum === 5 ? 'ユーザー名とパスワードはそれぞれ5文字以上です。' : 'ユーザー名とパスワードを入力してください。');
+    const register = path.endsWith('/register');
+    const nameLength = typeof name === 'string' ? Array.from(name.trim()).length : 0;
+    if (nameLength < 1 || (register && nameLength > 30)) {
+      return error(register ? 'ユーザー名は1〜30文字です。' : 'ユーザー名を入力してください。');
+    }
+    if (typeof password !== 'string' || Array.from(password).length < (register ? 5 : 1)) {
+      return error(register ? 'パスワードは5文字以上です。' : 'パスワードを入力してください。');
     }
     let row = await query('SELECT * FROM users WHERE name=?', name.trim()).first();
     if (path.endsWith('/register')) {
