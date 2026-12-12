@@ -1,0 +1,156 @@
+import { validAvatarSettings } from './validate-avatar.mjs';
+import { clientAvatar, imageUrl, storeImages } from './imgbb.mjs';
+const encoder = new TextEncoder();
+const uuid = /^[a-f0-9-]{36}$/;
+const json = (data, status = 200, headers = {}) => Response.json(data, {
+  status, headers: { 'Cache-Control': 'no-store', ...headers }
+});
+const error = (message, status = 400) => json({ error: message }, status);
+const day = 86400000;
+const objects = new Set(['orb', 'bench', 'tree', 'lamp']);
+export function validObjects(items) {
+  return Array.isArray(items) && items.length <= 48 && items.every(item =>
+    item && objects.has(item.type) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
+    Math.hypot(item.x, item.z) <= 25 && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
+}
+
+async function read(request, max = 2_600_000) {
+  const reader = request.body?.getReader();
+  if (!reader) throw new Error('Missing body');
+  const decoder = new TextDecoder();
+  let value = '', size = 0;
+  while (true) {
+    const { value: bytes, done } = await reader.read();
+    if (done) break;
+    size += bytes.length;
+    if (size > max) {
+      await reader.cancel();
+      throw new Error('Body too large');
+    }
+    value += decoder.decode(bytes, { stream: true });
+  }
+  return JSON.parse(value + decoder.decode());
+}
+const hex = bytes => Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('');
+const digest = async text => hex(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+async function passwordHash(password, salt) {
+  const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({
+    name: 'PBKDF2', hash: 'SHA-256', salt: encoder.encode(salt), iterations: 100000
+  }, key, 256));
+}
+function equal(a, b) {
+  let mismatch = a.length ^ b.length;
+  for (let n = 0; n < a.length; n++) mismatch |= a.charCodeAt(n) ^ b.charCodeAt(n);
+  return mismatch === 0;
+}
+function cookie(request, value, seconds) {
+  const secure = new URL(request.url).protocol === 'https:' ? '; Secure' : '';
+  return 'oz_session=' + value + '; Path=/; HttpOnly; SameSite=Lax; Max-Age=' + seconds + secure;
+}
+function publicDome(row) {
+  return { id: row.id, name: row.name, slot: row.slot, ...JSON.parse(row.dome) };
+}
+
+export async function accountApi(request, env) {
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const method = request.method;
+  if (method !== 'GET' && request.headers.has('Origin') && request.headers.get('Origin') !== url.origin) {
+    return error('同じサイトから操作してください。', 403);
+  }
+  const db = env.DB;
+  const query = (sql, ...args) => db.prepare(sql).bind(...args);
+  const now = Date.now();
+  const raw = /(?:^|;\s*)oz_session=([a-f0-9-]{36})(?:;|$)/.exec(request.headers.get('Cookie') || '')?.[1];
+  const token = raw ? await digest(raw) : '';
+  const me = token ? await query('SELECT users.* FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>?', token, now).first() : null;
+  if (method === 'POST' && ['/api/register', '/api/login'].includes(path)) {
+    const client = request.headers.get('CF-Connecting-IP') || 'local';
+    const window = Math.floor(now / 60000);
+    const limit = await query('INSERT INTO auth_limits VALUES (?, ?, 1) ON CONFLICT(client) DO UPDATE SET hits=CASE WHEN window=excluded.window THEN hits+1 ELSE 1 END, window=excluded.window RETURNING hits', await digest(client), window).first();
+    if (limit.hits > 12) return error('時間をおいて再試行してください。', 429);
+    const { name, password } = await read(request, 2048);
+    if (typeof name !== 'string' || !/^[a-zA-Z0-9_-]{3,24}$/.test(name) ||
+        typeof password !== 'string' || password.length < 10 || password.length > 128) {
+      return error('ユーザー名は英数字・_・-で3〜24文字、パスワードは10〜128文字です。');
+    }
+    let row = await query('SELECT * FROM users WHERE name=?', name).first();
+    if (path.endsWith('/register')) {
+      if (row) return error('そのユーザー名は使用されています。', 409);
+      const id = crypto.randomUUID(), salt = crypto.randomUUID();
+      row = await query('INSERT INTO users(id,name,salt,password_hash) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING RETURNING *',
+        id, name, salt, await passwordHash(password, salt)).first();
+      if (!row) return error('そのユーザー名は使用されています。', 409);
+    } else {
+      const hash = await passwordHash(password, row?.salt || 'unknown-account');
+      if (!row || !equal(hash, row.password_hash)) return error('ユーザー名またはパスワードが違います。', 401);
+    }
+    const session = crypto.randomUUID();
+    await db.batch([
+      query('DELETE FROM sessions WHERE expires<=? OR token=?', now, token),
+      query('DELETE FROM auth_limits WHERE window<?', window - 60),
+      query('INSERT INTO sessions VALUES (?,?,?)', await digest(session), row.id, now + 14 * day)
+    ]);
+    return json({ dome: publicDome(row), avatar: row.avatar_config ? row.avatar_version : null }, 200, { 'Set-Cookie': cookie(request, session, 14 * 86400) });
+  }
+  if (method === 'GET' && path === '/api/me') return json(me ? { dome: publicDome(me), avatar: me.avatar_config ? me.avatar_version : null } : null);
+  const invite = url.searchParams.get('invite');
+  if (method === 'GET' && path === '/api/visit' && uuid.test(invite || '')) {
+    const row = await query('SELECT users.* FROM invites JOIN users ON owner=users.id WHERE token=? AND expires>?', invite, now).first();
+    return row ? json(publicDome(row)) : error('招待の期限が切れています。', 404);
+  }
+  const appearance = /^\/api\/appearance\/([a-f0-9-]{36})(?:\/([0-4])\/(front|back))?$/.exec(path);
+  if (method === 'GET' && appearance) {
+    const [, version, index, side] = appearance;
+    const row = await query('SELECT avatar_config FROM users WHERE avatar_version=?', version).first();
+    if (!row?.avatar_config) return error('?????????????', 404);
+    const avatar = JSON.parse(row.avatar_config);
+    if (!side) return json(clientAvatar(avatar, version));
+    const source = imageUrl(avatar.expressions[Number(index)]?.[side]);
+    if (!source) return error('???????????', 404);
+    const upstream = await fetch(source, { redirect: 'error' });
+    if (!upstream.ok || upstream.headers.get('Content-Type')?.split(';')[0] !== 'image/png') {
+      return error('??????????????', 502);
+    }
+    return new Response(upstream.body, { headers: {
+      'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff'
+    } });
+  }
+  if (!me) return error('ログインしてください。', 401);
+  if (path === '/api/logout' && method === 'POST') {
+    await query('DELETE FROM sessions WHERE token=?', token).run();
+    return json({}, 200, { 'Set-Cookie': cookie(request, '', 0) });
+  }
+  if (path === '/api/dome' && method === 'PUT') {
+    const { transparent, objects: items } = await read(request, 12000);
+    if (typeof transparent !== 'boolean' || !validObjects(items)) return error('ドームの設定が無効です。');
+    const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, objects: items }), me.id).first();
+    return json(publicDome(row));
+  }
+  if (path === '/api/invite' && method === 'POST') {
+    const id = crypto.randomUUID();
+    await db.batch([query('DELETE FROM invites WHERE expires<=?', now), query('INSERT INTO invites VALUES (?,?,?)', id, me.id, now + day)]);
+    return json({ invite: id });
+  }
+  if (path === '/api/avatar' && method === 'PUT') {
+    const avatar = await read(request);
+    if (!validAvatarSettings(avatar)) return error('????????????');
+    let saved;
+    try {
+      saved = await storeImages(avatar, me.avatar_config ? JSON.parse(me.avatar_config) : null,
+        me.avatar_version, env.IMGBB_API_KEY);
+    } catch (failure) {
+      if (failure.message === 'IMGBB_NOT_CONFIGURED') return error('???????????????', 503);
+      if (failure.message === 'IMGBB_UPLOAD_FAILED') return error('ImgBB ????????????', 502);
+      throw failure;
+    }
+    if (!saved) return error('????????? PNG ??????????');
+    const version = crypto.randomUUID();
+    const result = await query('UPDATE users SET avatar_version=?, avatar_config=? WHERE id=? AND avatar_version IS ?',
+      version, JSON.stringify(saved), me.id, me.avatar_version).run();
+    if (!result.meta.changes) return error('?????????????????????????', 409);
+    return json({ avatar: version });
+  }
+  return error('ページが見つかりません。', 404);
+}
