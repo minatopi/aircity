@@ -14,7 +14,7 @@ export function validObjects(items) {
     Math.hypot(item.x, item.z) <= 25 && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 
-async function read(request, max = 2_600_000) {
+async function read(request, max = 8_200_000) {
   const reader = request.body?.getReader();
   if (!reader) throw new Error('Missing body');
   const decoder = new TextDecoder();
@@ -45,7 +45,15 @@ function equal(a, b) {
   return mismatch === 0;
 }
 function publicDome(row) {
-  return { id: row.id, name: row.name, slot: row.slot, ...JSON.parse(row.dome) };
+  const dome = JSON.parse(row.dome);
+  return { id: row.id, name: row.name, slot: row.slot, title: '', accent: 'violet', ...dome };
+}
+function profile(row) {
+  return {
+    dome: publicDome(row),
+    avatar: row.avatar_config ? row.avatar_version : null,
+    starter: 'pilot-' + row.slot
+  };
 }
 
 async function sessionHash(request) {
@@ -99,9 +107,9 @@ export async function accountApi(request, env) {
       query('DELETE FROM auth_limits WHERE window<?', window - 60),
       query('INSERT INTO sessions VALUES (?,?,?)', await digest(session), row.id, now + 14 * day)
     ]);
-    return json({ token: session, dome: publicDome(row), avatar: row.avatar_config ? row.avatar_version : null });
+    return json({ token: session, ...profile(row) });
   }
-  if (method === 'GET' && path === '/api/me') return json(me ? { dome: publicDome(me), avatar: me.avatar_config ? me.avatar_version : null } : null);
+  if (method === 'GET' && path === '/api/me') return json(me ? profile(me) : null);
   const invite = url.searchParams.get('invite');
   if (method === 'GET' && path === '/api/visit' && uuid.test(invite || '')) {
     if (!me) return error('ログインしてください。', 401);
@@ -126,20 +134,49 @@ export async function accountApi(request, env) {
     } });
   }
   if (!me) return error('ログインしてください。', 401);
+  if (method === 'GET' && path === '/api/domes') {
+    const after = Number(url.searchParams.get('after') || 0);
+    if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
+    const { results } = await query('SELECT id,name,slot,dome FROM users WHERE slot>? ORDER BY slot LIMIT 81', after).all();
+    return json({
+      domes: results.slice(0, 80).map(row => {
+        const { objects, ...dome } = publicDome(row);
+        return dome;
+      }),
+      next: results.length > 80 ? results[79].slot : null
+    });
+  }
+  if (path === '/api/account/delete' && method === 'POST') {
+    const { password } = await read(request, 2048);
+    if (typeof password !== 'string' || !equal(await passwordHash(password, me.salt), me.password_hash)) {
+      return error('パスワードが違います。', 401);
+    }
+    await db.batch([
+      query('DELETE FROM invites WHERE owner=?', me.id),
+      query('DELETE FROM sessions WHERE uid=?', me.id),
+      query('DELETE FROM users WHERE id=?', me.id)
+    ]);
+    return json({});
+  }
   if (path === '/api/logout' && method === 'POST') {
     await query('DELETE FROM sessions WHERE token=?', token).run();
     return json({});
   }
   if (path === '/api/dome' && method === 'PUT') {
-    const { transparent, objects: items } = await read(request, 12000);
-    if (typeof transparent !== 'boolean' || !validObjects(items)) return error('ドームの設定が無効です。');
-    const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, objects: items }), me.id).first();
+    const { transparent, objects: items, title = '', accent = 'violet' } = await read(request, 12000);
+    if (typeof transparent !== 'boolean' || !validObjects(items) || typeof title !== 'string' ||
+        Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
+    const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, objects: items, title: title.trim(), accent }), me.id).first();
     return json(publicDome(row));
   }
   if (path === '/api/invite' && method === 'POST') {
     const id = crypto.randomUUID();
     await db.batch([query('DELETE FROM invites WHERE expires<=?', now), query('INSERT INTO invites VALUES (?,?,?)', id, me.id, now + day)]);
     return json({ invite: id });
+  }
+  if (path === '/api/avatar' && method === 'DELETE') {
+    await query('UPDATE users SET avatar_version=NULL, avatar_config=NULL WHERE id=?', me.id).run();
+    return json({ starter: 'pilot-' + me.slot });
   }
   if (path === '/api/avatar' && method === 'PUT') {
     const avatar = await read(request);

@@ -41,7 +41,7 @@ export async function storeImages(avatar, previous, version, key) {
   }
   return {
     depth: avatar.depth,
-    parts: avatar.parts.map(({ depth, angle }) => ({ depth, angle })),
+    regions: avatar.regions.map(({ depth, angle, points }) => ({ depth, angle, points })),
     expressions: avatar.expressions.map(face => ({
       name: face.name, front: existing.get(face.front), back: existing.get(face.back)
     }))
@@ -49,8 +49,15 @@ export async function storeImages(avatar, previous, version, key) {
 }
 
 export function clientAvatar(avatar, version) {
+  const { parts, ...current } = avatar;
+  const regions = avatar.regions ?? (parts ?? []).flatMap((part, i) => {
+    if (part.depth === 1 && part.angle === 0) return [];
+    const top = i / 3, bottom = (i + 1) / 3;
+    return [{ ...part, points: [[0, top], [1, top], [1, bottom], [0, bottom]] }];
+  });
   return {
-    ...avatar,
+    ...current,
+    regions,
     expressions: avatar.expressions.map((face, index) => {
       const prefix = '/api/appearance/' + version + '/' + index;
       return { name: face.name, front: prefix + '/front', back: prefix + '/back' };

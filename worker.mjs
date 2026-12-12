@@ -118,7 +118,7 @@ export default {
     if (origin) {
       headers.set('Access-Control-Allow-Origin', origin);
       if (request.method === 'OPTIONS') {
-        headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, OPTIONS');
+        headers.set('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
         headers.set('Access-Control-Allow-Headers', 'Authorization, Content-Type');
         headers.set('Access-Control-Max-Age', '600');
       }

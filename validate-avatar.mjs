@@ -3,13 +3,13 @@ export async function transparentPng(value) {
 }
 
 async function readPng(value) {
-  if (typeof value !== 'string' || value.length > 260000 || !value.startsWith('data:image/png;base64,')) return false;
+  if (typeof value !== 'string' || value.length > 800000 || !value.startsWith('data:image/png;base64,')) return false;
   const bytes = Uint8Array.from(atob(value.slice(22)), char => char.charCodeAt(0));
   const header = new DataView(bytes.buffer);
   if (bytes.length < 45 || header.getUint32(0) !== 0x89504e47 || header.getUint32(4) !== 0x0d0a1a0a ||
       header.getUint32(8) !== 13 || header.getUint32(12) !== 0x49484452) return false;
   const w = header.getUint32(16), h = header.getUint32(20);
-  if (!w || !h || w > 256 || h > 256 || bytes[24] !== 8 || bytes[25] !== 6 ||
+  if (!w || !h || w > 384 || h > 384 || bytes[24] !== 8 || bytes[25] !== 6 ||
       bytes[26] || bytes[27] || bytes[28]) return false;
   const chunks = [];
   for (let offset = 8; offset + 12 <= bytes.length;) {
@@ -41,10 +41,14 @@ async function readPng(value) {
       const i = row + 4 * x + 4;
       const a = x ? pixels[i - 4] : 0, b = y ? pixels[i - stride] : 0;
       const c = x && y ? pixels[i - stride - 4] : 0;
-      const p = a + b - c;
-      const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
-      const paeth = pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
-      pixels[i] += [0, a, b, (a + b) >> 1, paeth][filter];
+      if (filter === 1) pixels[i] += a;
+      else if (filter === 2) pixels[i] += b;
+      else if (filter === 3) pixels[i] += (a + b) >> 1;
+      else if (filter === 4) {
+        const p = a + b - c;
+        const pa = Math.abs(p - a), pb = Math.abs(p - b), pc = Math.abs(p - c);
+        pixels[i] += pa <= pb && pa <= pc ? a : pb <= pc ? b : c;
+      }
       opaque ||= pixels[i] >= 128;
       clear ||= pixels[i] === 0;
     }
@@ -55,9 +59,12 @@ async function readPng(value) {
 export function validAvatarSettings(value) {
   return value && Array.isArray(value.expressions) && value.expressions.length >= 1 && value.expressions.length <= 5 &&
     Number.isFinite(value.depth) && value.depth >= .1 && value.depth <= 1.5 &&
-    Array.isArray(value.parts) && value.parts.length === 3 &&
-    value.parts.every(part => part && Number.isFinite(part.depth) && part.depth >= .25 && part.depth <= 2.5 &&
-      Number.isFinite(part.angle) && Math.abs(part.angle) <= 90) &&
+    Array.isArray(value.regions) && value.regions.length <= 8 &&
+    value.regions.every(region => region && Number.isFinite(region.depth) && region.depth >= .25 && region.depth <= 2.5 &&
+      Number.isFinite(region.angle) && Math.abs(region.angle) <= 90 &&
+      Array.isArray(region.points) && region.points.length >= 3 && region.points.length <= 40 &&
+      region.points.every(point => Array.isArray(point) && point.length === 2 &&
+        point.every(n => Number.isFinite(n) && n >= 0 && n <= 1))) &&
     value.expressions.every(face => face && typeof face.name === 'string' && face.name.trim() && face.name.length <= 20 &&
       typeof face.front === 'string' && typeof face.back === 'string');
 }
