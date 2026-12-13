@@ -7,11 +7,11 @@ const json = (data, status = 200, headers = {}) => Response.json(data, {
 });
 const error = (message, status = 400) => json({ error: message }, status);
 const day = 86400000;
-const objects = new Set(['orb', 'bench', 'tree', 'lamp']);
+const objects = new Set(['orb', 'bench', 'tree', 'lamp', 'block', 'glass']);
 export function validObjects(items) {
-  return Array.isArray(items) && items.length <= 48 && items.every(item =>
+  return Array.isArray(items) && items.length <= 240 && items.every(item =>
     item && objects.has(item.type) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
-    Math.hypot(item.x, item.z) <= 25 && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
+    Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && item.y >= 0 && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 
 async function read(request, max = 8_200_000) {
@@ -163,7 +163,7 @@ export async function accountApi(request, env) {
     return json({});
   }
   if (path === '/api/dome' && method === 'PUT') {
-    const { transparent, objects: items, title = '', accent = 'violet' } = await read(request, 12000);
+    const { transparent, objects: items, title = '', accent = 'violet' } = await read(request, 35000);
     if (typeof transparent !== 'boolean' || !validObjects(items) || typeof title !== 'string' ||
         Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
     const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, objects: items, title: title.trim(), accent }), me.id).first();
