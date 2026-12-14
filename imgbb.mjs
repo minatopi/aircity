@@ -41,6 +41,7 @@ export async function storeImages(avatar, previous, version, key) {
   }
   return {
     depth: avatar.depth,
+    mirrored: avatar.mirrored === true,
     regions: avatar.regions.map(({ depth, angle, points }) => ({ depth, angle, points })),
     expressions: avatar.expressions.map(face => ({
       name: face.name, front: existing.get(face.front), back: existing.get(face.back)

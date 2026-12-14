@@ -7,7 +7,7 @@ const json = (data, status = 200, headers = {}) => Response.json(data, {
 });
 const error = (message, status = 400) => json({ error: message }, status);
 const day = 86400000;
-const objects = new Set(['orb', 'bench', 'tree', 'lamp', 'block', 'glass']);
+const objects = new Set(['orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
 export function validObjects(items) {
   return Array.isArray(items) && items.length <= 240 && items.every(item =>
     item && objects.has(item.type) && Number.isFinite(item.x) && Number.isFinite(item.z) &&

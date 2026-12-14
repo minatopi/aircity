@@ -58,7 +58,7 @@ async function readPng(value) {
 
 export function validAvatarSettings(value) {
   return value && Array.isArray(value.expressions) && value.expressions.length >= 1 && value.expressions.length <= 5 &&
-    Number.isFinite(value.depth) && value.depth >= .1 && value.depth <= 1.5 &&
+    (value.mirrored === undefined || typeof value.mirrored === 'boolean') && Number.isFinite(value.depth) && value.depth >= .1 && value.depth <= 1.5 &&
     Array.isArray(value.regions) && value.regions.length <= 8 &&
     value.regions.every(region => region && Number.isFinite(region.depth) && region.depth >= .25 && region.depth <= 2.5 &&
       Number.isFinite(region.angle) && Math.abs(region.angle) <= 90 &&
