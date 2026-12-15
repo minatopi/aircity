@@ -5,7 +5,7 @@ const uuid = /^[a-f0-9-]{36}$/;
 const json = (data, status = 200, headers = {}) => Response.json(data, {
   status, headers: { 'Cache-Control': 'no-store', ...headers }
 });
-const error = (message, status = 400) => json({ error: message }, status);
+const error = (message, status = 400, code) => json({ error: message, ...(code ? { code } : {}) }, status);
 const day = 86400000;
 const objects = new Set(['orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
 export function validObjects(items) {
@@ -120,14 +120,14 @@ export async function accountApi(request, env) {
   if (method === 'GET' && appearance) {
     const [, version, index, side] = appearance;
     const row = await query('SELECT avatar_config FROM users WHERE avatar_version=?', version).first();
-    if (!row?.avatar_config) return error('?????????????', 404);
+    if (!row?.avatar_config) return error('アバターが見つかりません。', 404);
     const avatar = JSON.parse(row.avatar_config);
     if (!side) return json(clientAvatar(avatar, version));
     const source = imageUrl(avatar.expressions[Number(index)]?.[side]);
-    if (!source) return error('???????????', 404);
+    if (!source) return error('アバター画像が見つかりません。', 404);
     const upstream = await fetch(source, { redirect: 'error' });
     if (!upstream.ok || upstream.headers.get('Content-Type')?.split(';')[0] !== 'image/png') {
-      return error('??????????????', 502);
+      return error('保存先から透過PNGを取得できませんでした。', 502);
     }
     return new Response(upstream.body, { headers: {
       'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff'
@@ -180,21 +180,21 @@ export async function accountApi(request, env) {
   }
   if (path === '/api/avatar' && method === 'PUT') {
     const avatar = await read(request);
-    if (!validAvatarSettings(avatar)) return error('????????????');
+    if (!validAvatarSettings(avatar)) return error('アバターの設定を確認してください。');
     let saved;
     try {
       saved = await storeImages(avatar, me.avatar_config ? JSON.parse(me.avatar_config) : null,
         me.avatar_version, env.IMGBB_API_KEY);
     } catch (failure) {
-      if (failure.message === 'IMGBB_NOT_CONFIGURED') return error('???????????????', 503);
-      if (failure.message === 'IMGBB_UPLOAD_FAILED') return error('ImgBB ????????????', 502);
+      if (failure.message === 'IMGBB_NOT_CONFIGURED') return error('Cloudflare Worker に IMGBB_API_KEY が設定されていません。', 503, 'IMGBB_NOT_CONFIGURED');
+      if (failure.message === 'IMGBB_UPLOAD_FAILED') return error('ImgBB に画像を保存できませんでした。キーと保存先の応答を確認してください。', 502, 'IMGBB_UPLOAD_FAILED');
       throw failure;
     }
-    if (!saved) return error('????????? PNG ??????????');
+    if (!saved) return error('正面と背面に、背景が透過されたPNGを使ってください。');
     const version = crypto.randomUUID();
     const result = await query('UPDATE users SET avatar_version=?, avatar_config=? WHERE id=? AND avatar_version IS ?',
       version, JSON.stringify(saved), me.id, me.avatar_version).run();
-    if (!result.meta.changes) return error('?????????????????????????', 409);
+    if (!result.meta.changes) return error('別の画面でアバターが更新されました。ページを再読み込みしてください。', 409);
     return json({ avatar: version });
   }
   return error('ページが見つかりません。', 404);
