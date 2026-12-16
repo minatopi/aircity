@@ -4,13 +4,13 @@ export function imageUrl(value) {
   try {
     const url = new URL(value);
     return url.origin === 'https://i.ibb.co' && !url.username && !url.password &&
-      /^\/[a-zA-Z0-9/_.-]+$/.test(url.pathname) && !url.search && !url.hash ? url.href : null;
+      url.pathname.length > 1 && !url.hash ? url.href : null;
   } catch {
     return null;
   }
 }
 
-export async function storeImages(avatar, previous, version, key, fallback) {
+export async function storeImages(avatar, previous, version, key) {
   const existing = new Map();
   for (const [index, expression] of (previous?.expressions ?? []).entries()) {
     for (const side of ['front', 'back']) {
@@ -23,20 +23,32 @@ export async function storeImages(avatar, previous, version, key, fallback) {
   }
   for (const face of faces) {
     if (existing.has(face)) continue;
-    let url;
-    if (key) {
+    if (!key?.trim()) throw new Error('IMGBB_NOT_CONFIGURED');
+    const payload = face.slice(22);
+    const binary = Uint8Array.from(atob(payload), value => value.charCodeAt(0));
+    const requestUrl = new URL('https://api.imgbb.com/1/upload');
+    requestUrl.searchParams.set('key', key.trim());
+    let url, status;
+    for (const image of [new Blob([binary], { type: 'image/png' }), payload]) {
       const form = new FormData();
-      const binary = Uint8Array.from(atob(face.slice(22)), value => value.charCodeAt(0));
-      form.set('image', new Blob([binary], { type: 'image/png' }), 'avatar.png');
-      const requestUrl = new URL('https://api.imgbb.com/1/upload');
-      requestUrl.searchParams.set('key', key.trim());
+      if (typeof image === 'string') form.set('image', image);
+      else form.set('image', image, 'avatar.png');
+      let response;
       try {
-        const response = await fetch(requestUrl, { method: 'POST', body: form, redirect: 'error' });
-        const payload = await response.json();
-        if (response.ok && payload.success) url = imageUrl(payload.data?.image?.url) || imageUrl(payload.data?.url);
-      } catch { /* Try database storage when the image host is unavailable. */ }
+        response = await fetch(requestUrl, {
+          method: 'POST', body: form, redirect: 'error', signal: AbortSignal.timeout(12000)
+        });
+      } catch {
+        throw new Error('IMGBB_UNREACHABLE');
+      }
+      status = response.status;
+      const result = await response.json().catch(() => null);
+      if (response.ok && result) {
+        url = imageUrl(result.data?.image?.url) || imageUrl(result.data?.url) || imageUrl(result.data?.display_url);
+      }
+      if (url || ![400, 415, 422].includes(status)) break;
     }
-    if (!url) url = await fallback(face.slice(22));
+    if (!url) throw new Error('IMGBB_HTTP_' + status);
     existing.set(face, url);
   }
   return {

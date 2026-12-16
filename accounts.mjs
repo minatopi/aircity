@@ -153,7 +153,7 @@ export async function accountApi(request, env) {
     return json({
       domes: results.slice(0, 80).map(row => {
         const { objects, ...dome } = publicDome(row);
-        return dome;
+        return dome.transparent ? { ...dome, visibleObjects: objects } : dome;
       }),
       next: results.length > 80 ? results[79].slot : null
     });
@@ -166,7 +166,6 @@ export async function accountApi(request, env) {
     await db.batch([
       query('DELETE FROM invites WHERE owner=?', me.id),
       query('DELETE FROM sessions WHERE uid=?', me.id),
-      query('DELETE FROM avatar_images WHERE owner=?', me.id),
       query('DELETE FROM users WHERE id=?', me.id)
     ]);
     return json({});
@@ -208,27 +207,34 @@ export async function accountApi(request, env) {
     return json({ invite: id });
   }
   if (path === '/api/avatar' && method === 'DELETE') {
-    await db.batch([query('UPDATE users SET avatar_version=NULL, avatar_config=NULL WHERE id=?', me.id), query('DELETE FROM avatar_images WHERE owner=?', me.id)]);
+    await query('UPDATE users SET avatar_version=NULL, avatar_config=NULL WHERE id=?', me.id).run();
     return json({ starter: 'pilot-' + me.slot });
   }
   if (path === '/api/avatar' && method === 'PUT') {
     const avatar = await read(request);
     if (!validAvatarSettings(avatar)) return error('アバターの設定を確認してください。');
-    const inserts = [];
-    const saved = await storeImages(avatar, me.avatar_config ? JSON.parse(me.avatar_config) : null, me.avatar_version,
-      env.IMGBB_API_KEY, png => {
-        const id = crypto.randomUUID();
-        inserts.push(query('INSERT INTO avatar_images (id,owner,png) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM users WHERE id=? AND avatar_version IS ?)',
-          id, me.id, png, me.id, me.avatar_version));
-        return 'd1:' + id;
-      });
+    let saved;
+    try {
+      saved = await storeImages(avatar, me.avatar_config ? JSON.parse(me.avatar_config) : null,
+        me.avatar_version, env.IMGBB_API_KEY);
+    } catch (failure) {
+      if (failure.message === 'IMGBB_NOT_CONFIGURED') return error('ImgBB のキーが実行中の Worker に設定されていません。', 503, failure.message);
+      if (failure.message === 'IMGBB_UNREACHABLE') return error('Worker から ImgBB に接続できませんでした。時間をおいて再試行してください。', 502, failure.message);
+      const status = /^IMGBB_HTTP_(\d{3})$/.exec(failure.message)?.[1];
+      if (status) {
+        const detail = status === '401' || status === '403' ? 'ImgBB がアップロードを拒否しました。' :
+          status === '429' ? 'ImgBB のアップロード回数の上限に達しました。' :
+          status.startsWith('2') ? 'ImgBB は成功を返しましたが、画像のURLを取得できませんでした。' :
+          'ImgBB が画像を受け付けませんでした。';
+        return error(detail + '（HTTP ' + status + '）', 502, 'IMGBB_UPLOAD_FAILED');
+      }
+      throw failure;
+    }
     if (!saved) return error('正面と背面に、背景が透過されたPNGを使ってください。');
     const version = crypto.randomUUID();
-    const results = await db.batch([...inserts, query('UPDATE users SET avatar_version=?, avatar_config=? WHERE id=? AND avatar_version IS ?',
-      version, JSON.stringify(saved), me.id, me.avatar_version),
-      query("DELETE FROM avatar_images WHERE owner=? AND EXISTS (SELECT 1 FROM users WHERE id=? AND avatar_version=?) AND instr(?, 'd1:' || id)=0",
-        me.id, me.id, version, JSON.stringify(saved))]);
-    if (!results[inserts.length].meta.changes) return error('別の画面でアバターが更新されました。', 409);
+    const result = await query('UPDATE users SET avatar_version=?, avatar_config=? WHERE id=? AND avatar_version IS ?',
+      version, JSON.stringify(saved), me.id, me.avatar_version).run();
+    if (!result.meta.changes) return error('別の画面でアバターが更新されました。', 409);
     return json({ avatar: version });
   }
   return error('ページが見つかりません。', 404);
