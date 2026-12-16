@@ -219,6 +219,8 @@ export async function accountApi(request, env) {
         me.avatar_version, env.IMGBB_API_KEY);
     } catch (failure) {
       if (failure.message === 'IMGBB_NOT_CONFIGURED') return error('ImgBB のキーが実行中の Worker に設定されていません。', 503, failure.message);
+      if (failure.message === 'IMGBB_TIMEOUT') return error('ImgBB の応答が制限時間内に届きませんでした。', 504, failure.message);
+      if (failure.message === 'IMGBB_REDIRECT') return error('ImgBB が別の接続先への転送を返しました。', 502, failure.message);
       if (failure.message === 'IMGBB_UNREACHABLE') return error('Worker から ImgBB に接続できませんでした。時間をおいて再試行してください。', 502, failure.message);
       const status = /^IMGBB_HTTP_(\d{3})$/.exec(failure.message)?.[1];
       if (status) {

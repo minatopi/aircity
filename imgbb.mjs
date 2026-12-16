@@ -10,6 +10,38 @@ export function imageUrl(value) {
   }
 }
 
+async function postImage(key, image) {
+  let url = new URL('https://api.imgbb.com/1/upload');
+  url.searchParams.set('key', key);
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), 25000);
+  try {
+    for (let redirects = 0; redirects <= 2; redirects++) {
+      const form = new FormData();
+      if (typeof image === 'string') form.set('image', image);
+      else form.set('image', image, 'avatar.png');
+      const response = await fetch(url.href, {
+        method: 'POST', body: form, redirect: 'manual', signal: deadline.signal
+      });
+      if (![301,302,303,307,308].includes(response.status)) {
+        const body = await response.json().catch(() => null);
+        return { response, body };
+      }
+      const location = response.headers.get('Location');
+      const next = location ? new URL(location, url) : null;
+      if (!next || next.origin !== 'https://api.imgbb.com' || next.username || next.password) break;
+      next.searchParams.set('key', key);
+      url = next;
+    }
+    throw new Error('IMGBB_REDIRECT');
+  } catch (error) {
+    if (error.message === 'IMGBB_REDIRECT') throw error;
+    throw new Error(deadline.signal.aborted ? 'IMGBB_TIMEOUT' : 'IMGBB_UNREACHABLE');
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function storeImages(avatar, previous, version, key) {
   const existing = new Map();
   for (const [index, expression] of (previous?.expressions ?? []).entries()) {
@@ -26,29 +58,22 @@ export async function storeImages(avatar, previous, version, key) {
     if (!key?.trim()) throw new Error('IMGBB_NOT_CONFIGURED');
     const payload = face.slice(22);
     const binary = Uint8Array.from(atob(payload), value => value.charCodeAt(0));
-    const requestUrl = new URL('https://api.imgbb.com/1/upload');
-    requestUrl.searchParams.set('key', key.trim());
-    let url, status;
+    let url, failure;
     for (const image of [new Blob([binary], { type: 'image/png' }), payload]) {
-      const form = new FormData();
-      if (typeof image === 'string') form.set('image', image);
-      else form.set('image', image, 'avatar.png');
-      let response;
       try {
-        response = await fetch(requestUrl, {
-          method: 'POST', body: form, redirect: 'error', signal: AbortSignal.timeout(12000)
-        });
-      } catch {
-        throw new Error('IMGBB_UNREACHABLE');
+        const { response, body } = await postImage(key.trim(), image);
+        if (response.ok && body?.success !== false) {
+          url = imageUrl(body?.data?.url) || imageUrl(body?.data?.image?.url) || imageUrl(body?.data?.display_url);
+        }
+        if (url) break;
+        failure = new Error('IMGBB_HTTP_' + response.status);
+        if (![400,415,422,500,502,503,504].includes(response.status)) break;
+      } catch (error) {
+        failure = error;
+        if (error.message === 'IMGBB_REDIRECT') break;
       }
-      status = response.status;
-      const result = await response.json().catch(() => null);
-      if (response.ok && result) {
-        url = imageUrl(result.data?.image?.url) || imageUrl(result.data?.url) || imageUrl(result.data?.display_url);
-      }
-      if (url || ![400, 415, 422].includes(status)) break;
     }
-    if (!url) throw new Error('IMGBB_HTTP_' + status);
+    if (!url) throw failure;
     existing.set(face, url);
   }
   return {

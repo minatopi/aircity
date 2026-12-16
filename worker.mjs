@@ -1,6 +1,35 @@
 import { accountApi, hasSession } from './accounts.mjs';
 
 const json = (data, status = 200) => Response.json(data, { status, headers: { 'Cache-Control': 'no-store' } });
+const runwayDuration = 2350;
+function runwayAt(animation, time) {
+  if (time < animation.startAt && animation.before) return runwayAt(animation.before,time);
+  const t = Math.max(0, Math.min(1, (time - animation.startAt) / runwayDuration));
+  return animation.from + ((animation.open ? 1 : 0) - animation.from) * t;
+}
+async function runwayTimeline(tx, members, now) {
+  const occupied = new Set([...members.values()].map(peer => peer.runway?.slice(0,-2)).filter(Boolean));
+  const timeline = new Map(await tx.get('world:runways') || []);
+  let changed = false;
+  for (const dock of new Set([...timeline.keys(), ...occupied])) {
+    const prior = timeline.get(dock);
+    const open = occupied.has(dock);
+    if (prior?.open !== open) {
+      if (prior?.startAt > now && prior.before?.open === open) timeline.set(dock,prior.before);
+      else {
+        const startAt = now + 900;
+        const before = prior ? { startAt: prior.startAt, from: prior.from, open: prior.open } : undefined;
+        timeline.set(dock, { open, startAt, from: prior ? runwayAt(prior,startAt) : 0, before });
+      }
+      changed = true;
+    } else if (!open && now >= prior.startAt + runwayDuration + 1600) {
+      timeline.delete(dock);
+      changed = true;
+    }
+  }
+  if (changed) await tx.put('world:runways', [...timeline]);
+  return [...timeline];
+}
 export class Room {
   constructor(context, env) {
     this.storage = context.storage;
@@ -10,7 +39,8 @@ export class Room {
     await this.storage.deleteAll();
   }
   async fetch(request) {
-    const action = new URL(request.url).pathname.split('/').at(-1);
+    const url = new URL(request.url);
+    const action = url.pathname.split('/').at(-1);
     const method = request.method;
     const now = Date.now();
     let signal;
@@ -57,11 +87,20 @@ export class Room {
       if (!member) return json({}, 410);
       if (action === 'leave' && method === 'POST') {
         await tx.delete(key);
+        members.delete(key);
+        await runwayTimeline(tx,members,now);
         return json({});
       }
       if (action === 'poll' && method === 'GET') {
-        await tx.put(key, { seen: now, inbox: [] });
-        return json({ peers: [...members.keys()].filter(peer => peer !== key).map(peer => peer.slice(5)), messages: member.inbox });
+        const claim = url.searchParams.get('runway') || '';
+        const runway = /^[a-z0-9-]{1,38}:[01]$/.test(claim) ? claim : null;
+        const next = { seen: now, inbox: [], runway };
+        await tx.put(key, next);
+        members.set(key,next);
+        return json({
+          peers: [...members.keys()].filter(peer => peer !== key).map(peer => peer.slice(5)), messages: member.inbox,
+          world: { serverTime: now, runways: await runwayTimeline(tx,members,now) }
+        });
       }
       if (signal && 'peer:' + signal.to !== key) {
         const target = members.get('peer:' + signal.to);
