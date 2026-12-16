@@ -10,7 +10,7 @@ export function imageUrl(value) {
   }
 }
 
-export async function storeImages(avatar, previous, version, key) {
+export async function storeImages(avatar, previous, version, key, fallback) {
   const existing = new Map();
   for (const [index, expression] of (previous?.expressions ?? []).entries()) {
     for (const side of ['front', 'back']) {
@@ -23,20 +23,20 @@ export async function storeImages(avatar, previous, version, key) {
   }
   for (const face of faces) {
     if (existing.has(face)) continue;
-    if (!key) throw new Error('IMGBB_NOT_CONFIGURED');
-    const form = new FormData();
-    form.set('image', face.slice(22));
-    const requestUrl = new URL('https://api.imgbb.com/1/upload');
-    requestUrl.searchParams.set('key', key);
     let url;
-    try {
-      const response = await fetch(requestUrl, { method: 'POST', body: form, redirect: 'error' });
-      const payload = await response.json();
-      url = response.ok && payload.success && imageUrl(payload.data?.image?.url ?? payload.data?.url);
-    } catch {
-      throw new Error('IMGBB_UPLOAD_FAILED');
+    if (key) {
+      const form = new FormData();
+      const binary = Uint8Array.from(atob(face.slice(22)), value => value.charCodeAt(0));
+      form.set('image', new Blob([binary], { type: 'image/png' }), 'avatar.png');
+      const requestUrl = new URL('https://api.imgbb.com/1/upload');
+      requestUrl.searchParams.set('key', key.trim());
+      try {
+        const response = await fetch(requestUrl, { method: 'POST', body: form, redirect: 'error' });
+        const payload = await response.json();
+        if (response.ok && payload.success) url = imageUrl(payload.data?.image?.url) || imageUrl(payload.data?.url);
+      } catch { /* Try database storage when the image host is unavailable. */ }
     }
-    if (!url) throw new Error('IMGBB_UPLOAD_FAILED');
+    if (!url) url = await fallback(face.slice(22));
     existing.set(face, url);
   }
   return {

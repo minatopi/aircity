@@ -113,17 +113,29 @@ export async function accountApi(request, env) {
   const invite = url.searchParams.get('invite');
   if (method === 'GET' && path === '/api/visit' && uuid.test(invite || '')) {
     if (!me) return error('ログインしてください。', 401);
-    const row = await query('SELECT users.* FROM invites JOIN users ON owner=users.id WHERE token=? AND expires>?', invite, now).first();
-    return row ? json(publicDome(row)) : error('招待の期限が切れています。', 404);
+    const row = await query('SELECT users.*, invites.can_land, invites.expires, invites.daily_from, invites.daily_to FROM invites JOIN users ON owner=users.id WHERE token=? AND enabled=1 AND starts<=? AND expires>?', invite, now, now).first();
+    const minute = (Math.floor(now / 60000) + 540) % 1440;
+    const active = row && (row.daily_from <= row.daily_to
+      ? minute >= row.daily_from && minute < row.daily_to
+      : minute >= row.daily_from || minute < row.daily_to);
+    return active ? json({ ...publicDome(row), canLand: !!row.can_land, invitation: invite })
+      : error('招待は無効か、利用時間外です。', 404);
   }
   const appearance = /^\/api\/appearance\/([a-f0-9-]{36})(?:\/([0-4])\/(front|back))?$/.exec(path);
   if (method === 'GET' && appearance) {
     const [, version, index, side] = appearance;
-    const row = await query('SELECT avatar_config FROM users WHERE avatar_version=?', version).first();
+    const row = await query('SELECT id,avatar_config FROM users WHERE avatar_version=?', version).first();
     if (!row?.avatar_config) return error('アバターが見つかりません。', 404);
     const avatar = JSON.parse(row.avatar_config);
     if (!side) return json(clientAvatar(avatar, version));
-    const source = imageUrl(avatar.expressions[Number(index)]?.[side]);
+    const reference = avatar.expressions[Number(index)]?.[side];
+    if (/^d1:[a-f0-9-]{36}$/.test(reference || '')) {
+      const image = await query('SELECT png FROM avatar_images WHERE id=? AND owner=?', reference.slice(3), row.id).first();
+      if (image) return new Response(Uint8Array.from(atob(image.png), value => value.charCodeAt(0)), {
+        headers: { 'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' }
+      });
+    }
+    const source = imageUrl(reference);
     if (!source) return error('アバター画像が見つかりません。', 404);
     const upstream = await fetch(source, { redirect: 'error' });
     if (!upstream.ok || upstream.headers.get('Content-Type')?.split(';')[0] !== 'image/png') {
@@ -154,6 +166,7 @@ export async function accountApi(request, env) {
     await db.batch([
       query('DELETE FROM invites WHERE owner=?', me.id),
       query('DELETE FROM sessions WHERE uid=?', me.id),
+      query('DELETE FROM avatar_images WHERE owner=?', me.id),
       query('DELETE FROM users WHERE id=?', me.id)
     ]);
     return json({});
@@ -169,32 +182,53 @@ export async function accountApi(request, env) {
     const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, objects: items, title: title.trim(), accent }), me.id).first();
     return json(publicDome(row));
   }
-  if (path === '/api/invite' && method === 'POST') {
-    const id = crypto.randomUUID();
-    await db.batch([query('DELETE FROM invites WHERE expires<=?', now), query('INSERT INTO invites VALUES (?,?,?)', id, me.id, now + day)]);
+  if (path === '/api/invite' && method === 'GET') {
+    const data = await query('SELECT token,starts,expires,enabled,can_land,daily_from,daily_to FROM invites WHERE owner=? ORDER BY expires DESC LIMIT 100', me.id).all();
+    return json({ invites: data.results });
+  }
+  if (path === '/api/invite' && ['POST','PUT'].includes(method)) {
+    const settings = await read(request, 4096);
+    const { starts = now, expires = now + day, enabled = true, canLand = true, dailyFrom = 0, dailyTo = 1440 } = settings;
+    if (!Number.isSafeInteger(starts) || !Number.isSafeInteger(expires) || starts >= expires ||
+        expires > now + 366 * day || typeof enabled !== 'boolean' || typeof canLand !== 'boolean' ||
+        !Number.isInteger(dailyFrom) || dailyFrom < 0 || dailyFrom >= 1440 ||
+        !Number.isInteger(dailyTo) || dailyTo < 0 || dailyTo > 1440 || dailyFrom === dailyTo) {
+      return error('招待の日時と権限を確認してください。');
+    }
+    const id = method === 'POST' ? crypto.randomUUID() : settings.token;
+    if (method === 'PUT') {
+      if (!uuid.test(id || '')) return error('招待が見つかりません。', 404);
+      const changed = await query('UPDATE invites SET starts=?,expires=?,enabled=?,can_land=?,daily_from=?,daily_to=? WHERE token=? AND owner=?',
+        starts, expires, +enabled, +canLand, dailyFrom, dailyTo, id, me.id).run();
+      if (!changed.meta.changes) return error('招待が見つかりません。', 404);
+    } else {
+      await query('INSERT INTO invites(token,owner,expires,starts,enabled,can_land,daily_from,daily_to) VALUES (?,?,?,?,?,?,?,?)',
+        id, me.id, expires, starts, +enabled, +canLand, dailyFrom, dailyTo).run();
+    }
     return json({ invite: id });
   }
   if (path === '/api/avatar' && method === 'DELETE') {
-    await query('UPDATE users SET avatar_version=NULL, avatar_config=NULL WHERE id=?', me.id).run();
+    await db.batch([query('UPDATE users SET avatar_version=NULL, avatar_config=NULL WHERE id=?', me.id), query('DELETE FROM avatar_images WHERE owner=?', me.id)]);
     return json({ starter: 'pilot-' + me.slot });
   }
   if (path === '/api/avatar' && method === 'PUT') {
     const avatar = await read(request);
     if (!validAvatarSettings(avatar)) return error('アバターの設定を確認してください。');
-    let saved;
-    try {
-      saved = await storeImages(avatar, me.avatar_config ? JSON.parse(me.avatar_config) : null,
-        me.avatar_version, env.IMGBB_API_KEY);
-    } catch (failure) {
-      if (failure.message === 'IMGBB_NOT_CONFIGURED') return error('Cloudflare Worker に IMGBB_API_KEY が設定されていません。', 503, 'IMGBB_NOT_CONFIGURED');
-      if (failure.message === 'IMGBB_UPLOAD_FAILED') return error('ImgBB に画像を保存できませんでした。キーと保存先の応答を確認してください。', 502, 'IMGBB_UPLOAD_FAILED');
-      throw failure;
-    }
+    const inserts = [];
+    const saved = await storeImages(avatar, me.avatar_config ? JSON.parse(me.avatar_config) : null, me.avatar_version,
+      env.IMGBB_API_KEY, png => {
+        const id = crypto.randomUUID();
+        inserts.push(query('INSERT INTO avatar_images (id,owner,png) SELECT ?,?,? WHERE EXISTS (SELECT 1 FROM users WHERE id=? AND avatar_version IS ?)',
+          id, me.id, png, me.id, me.avatar_version));
+        return 'd1:' + id;
+      });
     if (!saved) return error('正面と背面に、背景が透過されたPNGを使ってください。');
     const version = crypto.randomUUID();
-    const result = await query('UPDATE users SET avatar_version=?, avatar_config=? WHERE id=? AND avatar_version IS ?',
-      version, JSON.stringify(saved), me.id, me.avatar_version).run();
-    if (!result.meta.changes) return error('別の画面でアバターが更新されました。ページを再読み込みしてください。', 409);
+    const results = await db.batch([...inserts, query('UPDATE users SET avatar_version=?, avatar_config=? WHERE id=? AND avatar_version IS ?',
+      version, JSON.stringify(saved), me.id, me.avatar_version),
+      query("DELETE FROM avatar_images WHERE owner=? AND EXISTS (SELECT 1 FROM users WHERE id=? AND avatar_version=?) AND instr(?, 'd1:' || id)=0",
+        me.id, me.id, version, JSON.stringify(saved))]);
+    if (!results[inserts.length].meta.changes) return error('別の画面でアバターが更新されました。', 409);
     return json({ avatar: version });
   }
   return error('ページが見つかりません。', 404);
