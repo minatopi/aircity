@@ -137,13 +137,29 @@ export async function accountApi(request, env) {
     }
     const source = imageUrl(reference);
     if (!source) return error('アバター画像が見つかりません。', 404);
-    const upstream = await fetch(source, { redirect: 'error' });
-    if (!upstream.ok || upstream.headers.get('Content-Type')?.split(';')[0] !== 'image/png') {
-      return error('保存先から透過PNGを取得できませんでした。', 502);
+    let upstream, target = source;
+    try {
+      for (let hop = 0; hop < 3; hop++) {
+        upstream = await fetch(target, { redirect: 'manual', headers: { Accept: 'image/png' } });
+        if (![301,302,303,307,308].includes(upstream.status)) break;
+        const location = upstream.headers.get('Location');
+        target = location && imageUrl(new URL(location, target).href);
+        if (!target) break;
+      }
+      if (!upstream?.ok) return error('ImgBB の画像を取得できませんでした' +
+        (upstream ? '（HTTP ' + upstream.status + '）。' : '。'), 502);
+      const bytes = new Uint8Array(await upstream.arrayBuffer());
+      const png = [137,80,78,71,13,10,26,10];
+      const format = png.every((value,i) => bytes[i] === value) ? 'image/png' :
+        String.fromCharCode(...bytes.slice(0,4)) === 'RIFF' && String.fromCharCode(...bytes.slice(8,12)) === 'WEBP'
+          ? 'image/webp' : null;
+      if (bytes.length > 800000 || !format) return error('ImgBB の画像形式またはサイズを確認してください。', 502);
+      return new Response(bytes, { headers: {
+        'Content-Type': format, 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff'
+      } });
+    } catch {
+      return error('ImgBB から画像を読み込めませんでした。', 502);
     }
-    return new Response(upstream.body, { headers: {
-      'Content-Type': 'image/png', 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff'
-    } });
   }
   if (!me) return error('ログインしてください。', 401);
   if (method === 'GET' && path === '/api/domes') {

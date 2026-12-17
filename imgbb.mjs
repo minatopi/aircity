@@ -63,7 +63,7 @@ export async function storeImages(avatar, previous, version, key) {
       try {
         const { response, body } = await postImage(key.trim(), image);
         if (response.ok && body?.success !== false) {
-          url = imageUrl(body?.data?.url) || imageUrl(body?.data?.image?.url) || imageUrl(body?.data?.display_url);
+          url = imageUrl(body?.data?.image?.url) || imageUrl(body?.data?.url) || imageUrl(body?.data?.display_url);
         }
         if (url) break;
         failure = new Error('IMGBB_HTTP_' + response.status);
