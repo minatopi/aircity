@@ -14,7 +14,7 @@ export function validObjects(items) {
     Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && item.y >= 0 && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 
-async function read(request, max = 8_200_000) {
+export async function read(request, max = 8_200_000) {
   const reader = request.body?.getReader();
   if (!reader) throw new Error('Missing body');
   const decoder = new TextDecoder();
@@ -32,14 +32,14 @@ async function read(request, max = 8_200_000) {
   return JSON.parse(value + decoder.decode());
 }
 const hex = bytes => Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, '0')).join('');
-const digest = async text => hex(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
-async function passwordHash(password, salt) {
+export const digest = async text => hex(await crypto.subtle.digest('SHA-256', encoder.encode(text)));
+export async function passwordHash(password, salt) {
   const key = await crypto.subtle.importKey('raw', encoder.encode(password), 'PBKDF2', false, ['deriveBits']);
   return hex(await crypto.subtle.deriveBits({
     name: 'PBKDF2', hash: 'SHA-256', salt: encoder.encode(salt), iterations: 100000
   }, key, 256));
 }
-function equal(a, b) {
+export function equal(a, b) {
   let mismatch = a.length ^ b.length;
   for (let n = 0; n < a.length; n++) mismatch |= a.charCodeAt(n) ^ b.charCodeAt(n);
   return mismatch === 0;
@@ -61,10 +61,27 @@ async function sessionHash(request) {
   return raw ? digest(raw) : '';
 }
 
+export async function accessState(db,request,id) {
+  if (!await db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='moderation_config'").bind().first()) return {};
+  const now=Date.now(), ip=await digest(request.headers.get('CF-Connecting-IP') || 'local');
+  const rows=await db.batch([
+    db.prepare('SELECT role,banned_until FROM moderation_users WHERE uid=?').bind(id || ''),
+    db.prepare('SELECT 1 FROM moderation_ip WHERE ip_hash=? AND until_at>?').bind(ip,now),
+    db.prepare("SELECT value FROM moderation_config WHERE name='access'").bind()
+  ]);
+  const rule=rows[0].results[0];
+  return {...JSON.parse(rows[2].results[0]?.value || '{}'),
+    banned:!!rows[1].results.length || (rule?.banned_until ?? 0)>now,
+    bypass:['admin','developer'].includes(rule?.role)};
+}
+
 export async function hasSession(request, env) {
   const token = await sessionHash(request);
-  return Boolean(token && await env.DB.prepare('SELECT 1 FROM sessions WHERE token=? AND expires>?')
-    .bind(token, Date.now()).first());
+  if (!token) return false;
+  const row = await env.DB.prepare('SELECT uid FROM sessions WHERE token=? AND expires>?').bind(token,Date.now()).first();
+  if (!row) return false;
+  const state=await accessState(env.DB,request,row.uid);
+  return !state.banned && (!state.maintenance || state.bypass);
 }
 
 export async function accountApi(request, env) {
@@ -76,6 +93,11 @@ export async function accountApi(request, env) {
   const now = Date.now();
   const token = await sessionHash(request);
   const me = token ? await query('SELECT users.* FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>?', token, now).first() : null;
+  if (me && !['/api/logout','/api/account/delete'].includes(path)) {
+    const access=await accessState(db,request,me.id);
+    if (access.banned) return error('このアカウントは利用制限中です。',403);
+    if (access.maintenance && !access.bypass) return error(access.message || 'メンテナンス中です。',503);
+  }
   if (method === 'POST' && ['/api/register', '/api/login'].includes(path)) {
     const client = request.headers.get('CF-Connecting-IP') || 'local';
     const window = Math.floor(now / 60000);
@@ -91,7 +113,11 @@ export async function accountApi(request, env) {
       return error(register ? 'パスワードは5文字以上です。' : 'パスワードを入力してください。');
     }
     let row = await query('SELECT * FROM users WHERE name=?', name.trim()).first();
-    if (path.endsWith('/register')) {
+    const access=await accessState(db,request,row?.id);
+    if (register && (access.banned || access.maintenance || access.registerClosed)) {
+      return error(access.message || '現在この操作は停止中です。',503);
+    }
+    if (register) {
       if (row) return error('そのユーザー名は使用されています。', 409);
       const id = crypto.randomUUID(), salt = crypto.randomUUID();
       row = await query('INSERT INTO users(id,name,salt,password_hash) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING RETURNING *',
@@ -100,6 +126,8 @@ export async function accountApi(request, env) {
     } else {
       const hash = await passwordHash(password, row?.salt || 'unknown-account');
       if (!row || !equal(hash, row.password_hash)) return error('ユーザー名またはパスワードが違います。', 401);
+      if (access.banned) return error('このアカウントは利用制限中です。',403);
+      if (!access.bypass && (access.maintenance || access.loginClosed)) return error(access.message || '現在ログインを停止しています。',503);
     }
     const session = crypto.randomUUID();
     await db.batch([
@@ -200,6 +228,13 @@ export async function accountApi(request, env) {
         Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
     const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, objects: items, title: title.trim(), accent }), me.id).first();
     return json(publicDome(row));
+  }
+  if (method==='POST' && path==='/api/report') {
+    const {target,note}=await read(request,4096);
+    if (!uuid.test(target || '') || target===me.id || typeof note!=='string' || !note.trim() || note.length>400) return error('通報内容を確認してください。');
+    const result=await query('INSERT INTO moderation_reports (id,reporter,target,note,created_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?)',
+      crypto.randomUUID(),me.id,target,note.trim(),now,target).run();
+    return result.meta.changes?json({}):error('ユーザーが見つかりません。',404);
   }
   if (path === '/api/invitations' && method === 'GET') {
     const rows = await query('SELECT invites.token,users.name FROM invites JOIN users ON users.id=invites.owner WHERE recipient=? AND enabled=1 AND starts<=? AND expires>? ORDER BY starts DESC LIMIT 30', me.id,now,now).all();

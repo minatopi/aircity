@@ -1,0 +1,16 @@
+CREATE TABLE admin_sessions (
+  id TEXT PRIMARY KEY, uid TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  mode TEXT NOT NULL, expires INTEGER NOT NULL
+);
+CREATE TABLE moderation_users (
+  uid TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  role TEXT NOT NULL DEFAULT 'member', badge INTEGER NOT NULL DEFAULT 0,
+  banned_until INTEGER NOT NULL DEFAULT 0, permissions TEXT NOT NULL DEFAULT '{}'
+);
+CREATE TABLE moderation_ip (ip_hash TEXT PRIMARY KEY, until_at INTEGER NOT NULL);
+CREATE TABLE moderation_config (name TEXT PRIMARY KEY, value TEXT NOT NULL);
+CREATE TABLE moderation_reports (
+  id TEXT PRIMARY KEY, reporter TEXT REFERENCES users(id) ON DELETE SET NULL,
+  target TEXT REFERENCES users(id) ON DELETE SET NULL, note TEXT NOT NULL,
+  state TEXT NOT NULL DEFAULT 'open', created_at INTEGER NOT NULL
+);

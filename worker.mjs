@@ -72,11 +72,6 @@ export class Room {
           await tx.delete(key);
         }
       }
-      if (action === 'camera' && url.hostname === 'aircity.internal' && method === 'GET') {
-        const players = [...members.entries()].filter(([,member]) => member.position && now-member.seen<6000)
-          .map(([id,member]) => ({id:id.slice(5,13),position:member.position}));
-        return json({players,time:now});
-      }
       if (action === 'join' && method === 'POST') {
         if (members.size >= 12) return json({}, 409);
         const id = crypto.randomUUID();
@@ -100,12 +95,7 @@ export class Room {
       if (action === 'poll' && method === 'GET') {
         const claim = url.searchParams.get('runway') || '';
         const runway = /^[a-z0-9-]{1,38}:[01]$/.test(claim) ? claim : null;
-        const string = url.searchParams.get('pose');
-        const position = string?.split(',').map(Number);
-        const publicPosition = position?.length === 4 && position.every(Number.isFinite) &&
-          position[1] >= -5 && position[1] <= 95 &&
-          [[0,0,106],[-180,0,35],[180,0,35]].some(([x,z,r]) => Math.hypot(position[0]-x,position[2]-z)<r);
-        const next = { seen: now, inbox: [], runway, position: publicPosition ? position : null };
+        const next = { seen: now, inbox: [], runway };
         await tx.put(key, next);
         members.set(key,next);
         return json({
@@ -133,7 +123,6 @@ function allowedOrigin(origin, env) {
 }
 
 async function dispatch(request, env, url) {
-  if (url.pathname.startsWith('/api/admin/')) return managementApi(request,env,url);
   if (url.pathname.startsWith('/rtc/')) {
     if (!/^\/rtc\/(join|poll|signal|leave)$/.test(url.pathname)) return json({},404);
     if (request.method === 'POST' && url.pathname === '/rtc/join' && !await hasSession(request, env)) {
@@ -144,7 +133,7 @@ async function dispatch(request, env, url) {
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(request);
   }
   try {
-    return await accountApi(request, env);
+    return url.pathname.startsWith('/api/admin/') ? await managementApi(request,env,url) : await accountApi(request, env);
   } catch (error) {
     if (error instanceof SyntaxError || /^Missing body|^Body too large/.test(error.message)) {
       return json({ error: 'リクエストが無効です。' }, 400);
