@@ -12,17 +12,14 @@ function options(env) {
 export function auditEvents(request,response) {
   const {pathname} = new URL(request.url);
   const action = /^\/api\/(login|logout|register|account\/delete|dome|invite|avatar|report|admin\/(?:session|logout|users\/[a-f0-9-]+|bans(?:\/[a-f0-9-]+)?|reports\/[a-f0-9-]+|settings))$/.exec(pathname)?.[1];
-  const events = [];
-  const data = { action: action || 'request', status: response.status, method: request.method };
-  if (request.method !== 'GET' && action) {
-    let category = 'settings';
-    if (['login','logout','admin/session','admin/logout'].includes(action)) category='auth';
-    if (action==='register') category='register';
-    if (action==='account/delete') category='delete';
-    events.push({...data,category});
-  }
-  if (response.status >= 500 || (action && response.status >= 400)) events.push({...data,category:'error'});
-  return events;
+  if (!action || !['POST','PUT','DELETE','PATCH'].includes(request.method)) return [];
+  const data={action,status:response.status,method:request.method};
+  if (response.status>=400) return [{...data,category:'error'}];
+  let category='settings';
+  if (['login','logout','admin/session','admin/logout'].includes(action)) category='auth';
+  if (action==='register') category='register';
+  if (action==='account/delete') category='delete';
+  return [{...data,category}];
 }
 export async function saveAudit(env,events) {
   if (!events.length || !(env.AXIOM_INGEST_TOKEN || env.AXIOM_TOKEN)) return;
@@ -96,6 +93,14 @@ export async function managementApi(request,env,url) {
   if (action==='dashboard' && method==='GET') {
     const row=await q("SELECT (SELECT count(*) FROM users) AS users,(SELECT count(*) FROM moderation_users WHERE banned_until>?) AS banned,(SELECT count(*) FROM moderation_ip WHERE until_at>?) AS ip,(SELECT count(*) FROM moderation_reports WHERE state='open') AS reports",now,now).first();
     return send(row);
+  }
+  if (action==='history' && method==='GET') {
+    if (!access('logs')) return denied();
+    const kind=url.searchParams.get('kind') || '';
+    if (kind && !['takeoff','landing','dome'].includes(kind)) return bad();
+    const hours=Math.min(168,Math.max(1,Number(url.searchParams.get('hours')) || 24));
+    const history=await q("SELECT id,actor_name AS user,kind,origin,destination,lane,created_at AS time FROM travel_history WHERE created_at>=? AND (?='' OR kind=?) ORDER BY created_at DESC LIMIT 150",now-hours*3600000,kind,kind).all();
+    return send({rows:history.results});
   }
   const resource=action.split('/')[0];
   if (!permissions.includes(resource)) return send({},404);
@@ -173,7 +178,7 @@ async function logs(env,url) {
     const response=await fetch('https://'+host+'/v1/query/_apl?format=tabular',{
       method:'POST',headers:{Authorization:'Bearer '+env.AXIOM_QUERY_TOKEN,'Content-Type':'application/json'},
       body:JSON.stringify({
-        apl:"['"+dataset+"']"+(category?" | where category == '"+category+"'":"")+
+        apl:"['"+dataset+"'] | where action != 'request' and method != 'GET' and method != 'HEAD'"+(category?" | where category == '"+category+"'":"")+
           ' | project _time, category, action, status, method | sort by _time desc | limit 100',
         startTime:new Date(Date.now()-Math.min(168,Math.max(1,Number(url.searchParams.get('hours')) || 24))*3600000).toISOString(),endTime:new Date().toISOString()
       })

@@ -229,6 +229,27 @@ export async function accountApi(request, env) {
     const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, objects: items, title: title.trim(), accent }), me.id).first();
     return json(publicDome(row));
   }
+  if (method==='POST' && path==='/api/history') {
+    const {id,kind,from=null,to=null,lane=null}=await read(request,2048);
+    const place=value=>value===null || ['central','public--1','public-1'].includes(value) ||
+      (typeof value==='string' && uuid.test(value));
+    if (typeof id!=='string' || !uuid.test(id) || !['takeoff','landing','dome'].includes(kind) ||
+        !place(from) || !place(to) ||
+        (kind==='takeoff' && (!from || to!==null)) ||
+        (kind==='landing' && (from!==null || !to)) ||
+        (kind==='dome' && (!from || !to || from===to || lane!==null)) ||
+        (kind!=='dome' && ![1,2].includes(lane))) return error('移動履歴の内容を確認してください。');
+    const names=new Map([['central','中央広場'],['public--1','ルーメン庭園'],['public-1','プリズム展望台']]);
+    for (const target of new Set([from,to].filter(Boolean))) {
+      if (names.has(target)) continue;
+      const row=await query('SELECT name,dome FROM users WHERE id=?',target).first();
+      if (!row) return error('移動先のドームが見つかりません。',404);
+      names.set(target,JSON.parse(row.dome).title || row.name+' のドーム');
+    }
+    const result=await query('INSERT INTO travel_history VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING',
+      id,me.id,me.name,kind,names.get(from) ?? null,names.get(to) ?? null,lane,now).run();
+    return json({stored:!!result.meta.changes});
+  }
   if (method==='POST' && path==='/api/report') {
     const {target,note}=await read(request,4096);
     if (!uuid.test(target || '') || target===me.id || typeof note!=='string' || !note.trim() || note.length>400) return error('通報内容を確認してください。');
