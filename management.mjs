@@ -3,7 +3,7 @@ const categories = new Set(['auth','error','settings','register','delete']);
 const send = (data,status=200) => Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
 function options(env) {
   const host=env.AXIOM_EDGE || 'us-east-1.aws.edge.axiom.co';
-  const dataset=env.AXIOM_DATASET || 'aircity-audit';
+  const dataset=env.AXIOM_DATASET || 'aircity';
   if (!['us-east-1.aws.edge.axiom.co','eu-central-1.aws.edge.axiom.co'].includes(host) || !/^[a-zA-Z0-9_-]+$/.test(dataset)) {
     throw new Error('Invalid Axiom configuration');
   }
