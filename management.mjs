@@ -51,7 +51,15 @@ const accessKeys = ['maintenance','loginClosed','registerClosed'];
 function bounded(value,size) {return typeof value==='string' && value.length<=size;}
 export async function managementApi(request,env,url) {
   const action=url.pathname.slice('/api/admin/'.length), method=request.method, now=Date.now();
-  if ((env.ADMIN_SESSION_SECRET?.length || 0)<32) return send({error:'管理セッションの設定が必要です。'},503);
+  if (typeof env.ADMIN_SESSION_SECRET !== 'string' || !env.ADMIN_SESSION_SECRET.trim()) {
+    return send({error:'接続先の Worker に ADMIN_SESSION_SECRET がありません。',code:'ADMIN_SECRET_MISSING'},503);
+  }
+  if (new TextEncoder().encode(env.ADMIN_SESSION_SECRET.trim()).length < 32) {
+    return send({error:'ADMIN_SESSION_SECRET が短すぎます。32バイト以上のランダムな値を設定してください。',code:'ADMIN_SECRET_SHORT'},503);
+  }
+  if (action==='session' && method==='POST' && !env.ADMIN_FULL_PASSWORD && !env.ADMIN_PASSWORD && !env.ADMIN_VIEW_PASSWORD) {
+    return send({error:'Worker に管理用固定パスワードが設定されていません。',code:'ADMIN_PASSWORD_MISSING'},503);
+  }
   const q=(sql,...args)=>env.DB.prepare(sql).bind(...args);
   if (action==='session' && method==='POST') {
     const client='admin:'+await digest(request.headers.get('CF-Connecting-IP') || 'local');
