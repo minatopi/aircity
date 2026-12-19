@@ -3,6 +3,7 @@
   "name": "aircity",
   "main": "worker.mjs",
   "compatibility_date": "2026-11-01",
+  "keep_vars": true,
   "vars": { "FRONTEND_ORIGINS": "https://minatopi.github.io" },
   "d1_databases": [{ "binding": "DB", "database_name": "neon-commons", "database_id": "299d4702-7b4c-4b50-aa89-d4f6ee4efc09" }],
   "durable_objects": { "bindings": [{ "name": "ROOMS", "class_name": "Room" }] },
