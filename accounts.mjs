@@ -1,3 +1,4 @@
+import { inboxApi, notification } from './inbox.mjs';
 import { validAvatarSettings } from './validate-avatar.mjs';
 import { clientAvatar, imageUrl, storeImages } from './imgbb.mjs';
 const encoder = new TextEncoder();
@@ -203,6 +204,10 @@ export async function accountApi(request, env, audit = {}) {
     }
   }
   if (!me) return error('ログインしてください。', 401);
+  if (/^\/api\/(messages|dm|notifications|reports)(?:\/|$)/.test(path)) {
+    const response = await inboxApi(request,url,db,me,now,read);
+    if (response) return response;
+  }
   if (method === 'GET' && path === '/api/domes') {
     const after = Number(url.searchParams.get('after') || 0);
     if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
@@ -266,9 +271,10 @@ export async function accountApi(request, env, audit = {}) {
   if (method==='POST' && path==='/api/report') {
     const {target,note}=await read(request,4096);
     if (typeof target!=='string' || !uuid.test(target) || target===me.id || typeof note!=='string' || !note.trim() || note.length>400) return error('通報内容を確認してください。');
+    const id = crypto.randomUUID();
     const result=await query('INSERT INTO moderation_reports (id,reporter,target,note,created_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?)',
-      crypto.randomUUID(),me.id,target,note.trim(),now,target).run();
-    return result.meta.changes?json({}):error('ユーザーが見つかりません。',404);
+      id,me.id,target,note.trim(),now,target).run();
+    return result.meta.changes?json({id}):error('ユーザーが見つかりません。',404);
   }
   if (path === '/api/invitations' && method === 'GET') {
     const rows = await query('SELECT invites.token,users.name FROM invites JOIN users ON users.id=invites.owner WHERE recipient=? AND enabled=1 AND starts<=? AND expires>? ORDER BY starts DESC LIMIT 30', me.id,now,now).all();
@@ -296,8 +302,10 @@ export async function accountApi(request, env, audit = {}) {
     } else {
       if (recipient !== null && (recipient === me.id || !uuid.test(recipient) ||
         !await query('SELECT id FROM users WHERE id=?',recipient).first())) return error('招待するユーザーを選んでください。');
-      await query('INSERT INTO invites(token,owner,expires,starts,enabled,can_land,daily_from,daily_to,recipient) VALUES (?,?,?,?,?,?,?,?,?)',
-        id, me.id, expires, starts, +enabled, +canLand, dailyFrom, dailyTo,recipient).run();
+      const invitation = query('INSERT INTO invites(token,owner,expires,starts,enabled,can_land,daily_from,daily_to,recipient) VALUES (?,?,?,?,?,?,?,?,?)',
+        id, me.id, expires, starts, +enabled, +canLand, dailyFrom, dailyTo,recipient);
+      if (recipient && enabled) await db.batch([invitation,notification(query,recipient,id,'invite',me.name,id,now)]);
+      else await invitation.run();
     }
     return json({ invite: id });
   }

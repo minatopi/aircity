@@ -58,7 +58,7 @@ async function readPng(value) {
 
 export function validSeatRig(rig) {
   return !!rig && Number.isFinite(rig.waist) && Number.isFinite(rig.knees) &&
-    rig.waist >= .26 && rig.waist <= .74 && rig.knees <= .92 && rig.knees - rig.waist >= .08;
+    rig.waist >= 0 && rig.knees <= 1 && rig.knees - rig.waist >= .02 - 1e-9;
 }
 
 export function validAvatarSettings(value) {

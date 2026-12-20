@@ -1,3 +1,4 @@
+import { messageText, notification, reportThread } from './inbox.mjs';
 import { accessState, digest, equal, passwordHash, read } from './accounts.mjs';
 const categories = new Set(['auth','error','settings','register','delete']);
 const send = (data,status=200) => Response.json(data,{status,headers:{'Cache-Control':'no-store'}});
@@ -11,7 +12,7 @@ function options(env) {
 }
 export function auditEvents(request,response,audit = {}) {
   const {pathname} = new URL(request.url);
-  const action = /^\/api\/(login|logout|register|account\/delete|dome|invite|avatar|report|admin\/(?:session|logout|users\/[a-f0-9-]+|bans(?:\/[a-f0-9-]+)?|reports\/[a-f0-9-]+|settings))$/.exec(pathname)?.[1];
+  const action = /^\/api\/(login|logout|register|account\/delete|dome|invite|avatar|report|reports\/[a-f0-9-]+|admin\/(?:session|logout|users\/[a-f0-9-]+|bans(?:\/[a-f0-9-]+)?|reports\/[a-f0-9-]+|settings))$/.exec(pathname)?.[1];
   if (!action || !['POST','PUT','DELETE','PATCH'].includes(request.method)) return [];
   const data={action,status:response.status,method:request.method,username:audit.username || null};
   if (response.status>=400) return [{...data,category:'error'}];
@@ -149,6 +150,19 @@ export async function managementApi(request,env,url,audit = {}) {
   if (action==='reports' && method==='GET') {
     const rows=await q('SELECT r.id,r.note,r.state,r.created_at AS time,a.name AS reporter,b.name AS target FROM moderation_reports r LEFT JOIN users a ON a.id=r.reporter LEFT JOIN users b ON b.id=r.target ORDER BY r.created_at DESC LIMIT 100').all();
     return send({reports:rows.results});
+  }
+  if (resource==='reports' && ['GET','POST'].includes(method)) {
+    const thread = await reportThread(q,action.split('/')[1],null);
+    if (!thread) return send({error:'通報が見つかりません。'},404);
+    if (method==='GET') return send(thread.details);
+    const {body}=await read(request,4096);
+    const text=messageText(body,400);
+    if (!text) return bad();
+    const statements=[q("INSERT INTO report_replies(report_id,sender,body,created_at) VALUES(?,'moderator',?,?)",
+      thread.details.id,text,now)];
+    if (thread.owner) statements.push(notification(q,thread.owner,crypto.randomUUID(),'report','管理者から通報への返信',thread.details.id,now));
+    await env.DB.batch(statements);
+    return send({});
   }
   if (resource==='reports' && method==='PUT') {
     const id=action.split('/')[1],{state}=await read(request,1024);
