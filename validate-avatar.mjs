@@ -56,8 +56,14 @@ async function readPng(value) {
   return opaque && clear;
 }
 
+export function validSeatRig(rig) {
+  return !!rig && Number.isFinite(rig.waist) && Number.isFinite(rig.knees) &&
+    rig.waist >= .26 && rig.waist <= .74 && rig.knees <= .92 && rig.knees - rig.waist >= .08;
+}
+
 export function validAvatarSettings(value) {
   return value && Array.isArray(value.expressions) && value.expressions.length >= 1 && value.expressions.length <= 5 &&
+    validSeatRig(value.seatRig) &&
     (value.mirrored === undefined || typeof value.mirrored === 'boolean') && Number.isFinite(value.depth) && value.depth >= .1 && value.depth <= 1.5 &&
     Array.isArray(value.regions) && value.regions.length <= 8 &&
     value.regions.every(region => region && Number.isFinite(region.depth) && region.depth >= .25 && region.depth <= 2.5 &&
