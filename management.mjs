@@ -9,11 +9,11 @@ function options(env) {
   }
   return {host,dataset};
 }
-export function auditEvents(request,response) {
+export function auditEvents(request,response,audit = {}) {
   const {pathname} = new URL(request.url);
   const action = /^\/api\/(login|logout|register|account\/delete|dome|invite|avatar|report|admin\/(?:session|logout|users\/[a-f0-9-]+|bans(?:\/[a-f0-9-]+)?|reports\/[a-f0-9-]+|settings))$/.exec(pathname)?.[1];
   if (!action || !['POST','PUT','DELETE','PATCH'].includes(request.method)) return [];
-  const data={action,status:response.status,method:request.method};
+  const data={action,status:response.status,method:request.method,username:audit.username || null};
   if (response.status>=400) return [{...data,category:'error'}];
   let category='settings';
   if (['login','logout','admin/session','admin/logout'].includes(action)) category='auth';
@@ -46,7 +46,7 @@ const farFuture = 253402300799000;
 const permissions = ['users','bans','reports','settings','logs'];
 const accessKeys = ['maintenance','loginClosed','registerClosed'];
 function bounded(value,size) {return typeof value==='string' && value.length<=size;}
-export async function managementApi(request,env,url) {
+export async function managementApi(request,env,url,audit = {}) {
   const action=url.pathname.slice('/api/admin/'.length), method=request.method, now=Date.now();
   if (typeof env.ADMIN_SESSION_SECRET !== 'string' || !env.ADMIN_SESSION_SECRET.trim()) {
     return send({error:'接続先の Worker に ADMIN_SESSION_SECRET がありません。',code:'ADMIN_SECRET_MISSING'},503);
@@ -72,6 +72,7 @@ export async function managementApi(request,env,url) {
     const hash=await passwordHash(password,row?.salt || 'unknown-admin');
     const state=row && await accessState(env.DB,request,row.id);
     if (!mode || !row || !equal(hash,row.password_hash) || state.banned) return send({error:'認証情報を確認してください。'},401);
+    audit.username=name.trim();
     const id=crypto.randomUUID();
     await env.DB.batch([q('DELETE FROM auth_limits WHERE client=?',client),
       q('DELETE FROM admin_sessions WHERE expires<=?',now),q('INSERT INTO admin_sessions VALUES (?,?,?,?)',id,row.id,mode,now+28800000)]);
@@ -81,6 +82,7 @@ export async function managementApi(request,env,url) {
   if (!token || !equal(token[2],await signature(env,token[1]))) return send({error:'管理画面にログインしてください。'},401);
   const actor=await q('SELECT s.uid,s.mode,u.name,m.permissions FROM admin_sessions s JOIN users u ON u.id=s.uid LEFT JOIN moderation_users m ON m.uid=s.uid WHERE s.id=? AND s.expires>?',token[1],now).first();
   if (!actor || (await accessState(env.DB,request,actor.uid)).banned) return send({error:'管理セッションが終了しました。'},401);
+  audit.username=actor.name;
   const grants=JSON.parse(actor.permissions || '{}');
   const access=(key,write=false)=>actor.mode==='full' || grants[key]==='write' || (!write && grants[key]==='read');
   if (action==='logout' && method==='POST') {
@@ -179,7 +181,7 @@ async function logs(env,url) {
       method:'POST',headers:{Authorization:'Bearer '+env.AXIOM_QUERY_TOKEN,'Content-Type':'application/json'},
       body:JSON.stringify({
         apl:"['"+dataset+"'] | where action != 'request' and method != 'GET' and method != 'HEAD'"+(category?" | where category == '"+category+"'":"")+
-          ' | project _time, category, action, status, method | sort by _time desc | limit 100',
+          ' | sort by _time desc | limit 100',
         startTime:new Date(Date.now()-Math.min(168,Math.max(1,Number(url.searchParams.get('hours')) || 24))*3600000).toISOString(),endTime:new Date().toISOString()
       })
     });
@@ -188,6 +190,6 @@ async function logs(env,url) {
     const table=tables?.[0];
     const names=table?.fields?.map(field=>field.name) || [];
     const rows=(table?.columns?.[0] || []).map((_,i)=>Object.fromEntries(names.map((name,j)=>[name,table.columns[j]?.[i]])));
-    return send({rows});
+    return send({rows:rows.map(({_time,category,action,status,method,username})=>({_time,category,action,status,method,username}))});
   } catch { return send({error:'Axiom に接続できません。'},502); }
 }

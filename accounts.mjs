@@ -84,7 +84,7 @@ export async function hasSession(request, env) {
   return !state.banned && (!state.maintenance || state.bypass);
 }
 
-export async function accountApi(request, env) {
+export async function accountApi(request, env, audit = {}) {
   const url = new URL(request.url);
   const path = url.pathname;
   const method = request.method;
@@ -93,6 +93,7 @@ export async function accountApi(request, env) {
   const now = Date.now();
   const token = await sessionHash(request);
   const me = token ? await query('SELECT users.* FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>?', token, now).first() : null;
+  if (me) audit.username = me.name;
   if (me && !['/api/logout','/api/account/delete'].includes(path)) {
     const access=await accessState(db,request,me.id);
     if (access.banned) return error('このアカウントは利用制限中です。',403);
@@ -103,7 +104,7 @@ export async function accountApi(request, env) {
     const window = Math.floor(now / 60000);
     const limit = await query('INSERT INTO auth_limits VALUES (?, ?, 1) ON CONFLICT(client) DO UPDATE SET hits=CASE WHEN window=excluded.window THEN hits+1 ELSE 1 END, window=excluded.window RETURNING hits', await digest(client), window).first();
     if (limit.hits > 12) return error('時間をおいて再試行してください。', 429);
-    const { name, password } = await read(request, 2048);
+    const { name, password, device } = await read(request, 2048);
     const register = path.endsWith('/register');
     const nameLength = typeof name === 'string' ? Array.from(name.trim()).length : 0;
     if (nameLength < 1 || (register && nameLength > 30)) {
@@ -120,15 +121,27 @@ export async function accountApi(request, env) {
     if (register) {
       if (row) return error('そのユーザー名は使用されています。', 409);
       const id = crypto.randomUUID(), salt = crypto.randomUUID();
-      row = await query('INSERT INTO users(id,name,salt,password_hash) VALUES(?,?,?,?) ON CONFLICT(name) DO NOTHING RETURNING *',
-        id, name.trim(), salt, await passwordHash(password, salt)).first();
+      const ipHash = client === 'local' ? null : await digest('registration-ip:' + client);
+      const deviceHash = typeof device === 'string' && uuid.test(device)
+        ? await digest('registration-device:' + device) : null;
+      try {
+        row = await query('INSERT INTO users(id,name,salt,password_hash,signup_ip,signup_device) VALUES(?,?,?,?,?,?) ON CONFLICT(name) DO NOTHING RETURNING *',
+          id, name.trim(), salt, await passwordHash(password, salt), ipHash, deviceHash).first();
+      } catch (cause) {
+        if (String(cause.message).includes('registration_limit_reached')) {
+          return error('この端末またはネットワークからの登録が上限に達しました。', 429);
+        }
+        throw cause;
+      }
       if (!row) return error('そのユーザー名は使用されています。', 409);
     } else {
       const hash = await passwordHash(password, row?.salt || 'unknown-account');
       if (!row || !equal(hash, row.password_hash)) return error('ユーザー名またはパスワードが違います。', 401);
+      audit.username = row.name;
       if (access.banned) return error('このアカウントは利用制限中です。',403);
       if (!access.bypass && (access.maintenance || access.loginClosed)) return error(access.message || '現在ログインを停止しています。',503);
     }
+    audit.username = row.name;
     const session = crypto.randomUUID();
     await db.batch([
       query('DELETE FROM sessions WHERE expires<=? OR token=?', now, token),
@@ -252,7 +265,7 @@ export async function accountApi(request, env) {
   }
   if (method==='POST' && path==='/api/report') {
     const {target,note}=await read(request,4096);
-    if (!uuid.test(target || '') || target===me.id || typeof note!=='string' || !note.trim() || note.length>400) return error('通報内容を確認してください。');
+    if (typeof target!=='string' || !uuid.test(target) || target===me.id || typeof note!=='string' || !note.trim() || note.length>400) return error('通報内容を確認してください。');
     const result=await query('INSERT INTO moderation_reports (id,reporter,target,note,created_at) SELECT ?,?,?,?,? WHERE EXISTS(SELECT 1 FROM users WHERE id=?)',
       crypto.randomUUID(),me.id,target,note.trim(),now,target).run();
     return result.meta.changes?json({}):error('ユーザーが見つかりません。',404);

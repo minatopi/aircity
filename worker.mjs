@@ -122,7 +122,7 @@ function allowedOrigin(origin, env) {
   return origin && (env.FRONTEND_ORIGINS || '').split(',').some(value => value.trim() === origin);
 }
 
-async function dispatch(request, env, url) {
+async function dispatch(request, env, url, audit) {
   if (url.pathname.startsWith('/rtc/')) {
     if (!/^\/rtc\/(join|poll|signal|leave)$/.test(url.pathname)) return json({},404);
     if (request.method === 'POST' && url.pathname === '/rtc/join' && !await hasSession(request, env)) {
@@ -133,7 +133,7 @@ async function dispatch(request, env, url) {
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch(request);
   }
   try {
-    return url.pathname.startsWith('/api/admin/') ? await managementApi(request,env,url) : await accountApi(request, env);
+    return url.pathname.startsWith('/api/admin/') ? await managementApi(request,env,url,audit) : await accountApi(request, env,audit);
   } catch (error) {
     if (error instanceof SyntaxError || /^Missing body|^Body too large/.test(error.message)) {
       return json({ error: 'リクエストが無効です。' }, 400);
@@ -151,11 +151,12 @@ export default {
     if (origin && !allowedOrigin(origin, env)) {
       return new Response(null, { status: 403, headers: { Vary: 'Origin' } });
     }
+    const audit = {};
     const response = request.method === 'OPTIONS'
       ? new Response(null, { status: 204 })
-      : await dispatch(request, env, url);
+      : await dispatch(request, env, url, audit);
     if (request.method!=='OPTIONS' && url.pathname.startsWith('/api/')) {
-      const events=auditEvents(request,response);
+      const events=auditEvents(request,response,audit);
       if(events.length && context) context.waitUntil(saveAudit(env,events)
         .catch(error=>console.error('Axiom audit:',error.message)));
     }
