@@ -241,10 +241,10 @@ export async function accountApi(request, env, audit = {}) {
     return json({});
   }
   if (path === '/api/dome' && method === 'PUT') {
-    const { transparent, objects: items, title = '', accent = 'violet' } = await read(request, 35000);
-    if (typeof transparent !== 'boolean' || !validObjects(items) || typeof title !== 'string' ||
+    const { transparent, lights = true, objects: items, title = '', accent = 'violet' } = await read(request, 35000);
+    if (typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items) || typeof title !== 'string' ||
         Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
-    const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, objects: items, title: title.trim(), accent }), me.id).first();
+    const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, lights, objects: items, title: title.trim(), accent }), me.id).first();
     return json(publicDome(row));
   }
   if (method==='POST' && path==='/api/history') {
