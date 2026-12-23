@@ -1,0 +1,177 @@
+﻿<!doctype html><html lang="ja"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>DOME SHELL 操作ガイド | Aircity</title>
+<style>
+*{box-sizing:border-box}html{scroll-behavior:smooth;color-scheme:dark}body{margin:auto;max-width:1050px;padding:24px clamp(16px,5vw,60px) 80px;background:#081729;color:#deecf7;font:16px/1.85 system-ui,sans-serif}a{color:#8eeada;text-underline-offset:4px}header{padding:30px 0;border-bottom:1px solid #32526a}h1{font-size:clamp(30px,6vw,56px);line-height:1.16;margin:.5em 0}h2{color:#87ead9;font-size:23px;margin:2.3em 0 .5em}h3{margin-top:2em}nav{display:flex;gap:6px 22px;flex-wrap:wrap}code,pre,input{font:15px/1.7 Consolas,monospace;color:#a8e6ff}pre,input{padding:15px;background:#102940;border:1px solid #31526c;border-radius:10px;overflow:auto}pre{border-left:3px solid #53d6c7}code{overflow-wrap:anywhere}input{width:100%}dt{color:#ffe3a3;margin-top:1em}dd{margin:0}article{padding:10px 0;display:grid;grid-template-columns:minmax(175px,28%) 1fr;border-bottom:1px solid #263d54;gap:6px}article[hidden]{display:none}small{color:#9fbad6;letter-spacing:.12em}strong{color:#ffe4a6}@media(max-width:540px){article{display:block}article code{display:block}pre{font-size:13px}}
+</style>
+<header><small>AIRCITY　/　DOME SHELL　 •　上級者向け</small><h1>個人ドーム操作ガイド</h1>
+<nav><a href="#start">基本操作</a><a href="#files">フォルダとJSON</a><a href="#models">OBJ</a><a href="#ai">AI編集</a><a href="#reference">コマンド検索</a></nav></header>
+<h2 id="start">01　最初の操作</h2>
+<p>個人ドーム内で歩ける状態のとき、参加ユーザー欄の「上級コマンド」か F8 で起動します。<code>PS ユーザー名:&gt;</code> の右に1行ずつ入力して Enter。Tab で候補が1個のときに補完、↑↓で履歴、Esc で閉じます。OSのコマンドは実行できません。保存内容を変更できるのは所有者です。</p>
+<pre>get-dome
+get-storage
+tree /dome
+download /dome/archive.json</pre>
+<p>最後の行で変更前のバックアップを端末に保存します。通常コマンドの変更は自動保存されます。全体の復元は <code>upload-json /dome/archive.json</code> でファイルを選び、内容を確認して「変更を保存」。<strong>現在の配置と保存ファイルが置き換わります。</strong></p>
+<h3>照明を置いて移動する</h3>
+<pre>add-object lamp 4 0 2
+get-object lamp
+set-lamp 1 always
+move-object 1 5 0 3
+set-lamp 1 night</pre>
+<p>例の 1 は配置番号です。実際には取得した番号に置き換えてください。削除後は番号が変わります。座標はドーム中心から X・Y・Z の順で、単位は m、Y は床からの高さです。標準の配置物は中心から水平25 m以内、高さ0〜15の整数で最大240個。プレイヤーや他の物と重なる位置には置けません。天井灯は不透明時に有効です。</p>
+<h2 id="files">02　ドームをファイルで編集する</h2>
+<p><code>/dome</code> は最新の保存設定と配置をそのまま表示する専用フォルダです。各JSONは同じデータを参照するので、表示用コピーで容量を消費しません。名前は固定です。<code>cat</code> で確認、<code>edit</code> で直接編集、<code>download</code> で書き出し、<code>upload-json</code> で端末から読み込みます。</p>
+<dl>
+<dt>identity.json　読み取り専用</dt><dd>ドームID、所有者、中心座標、半径、容量上限、ファイルの更新番号。アカウント権限や招待は変更できません。</dd>
+<dt>settings.json</dt><dd>title は30文字以内。accent は violet / cyan / pink / mint / amber。gravity は2〜60、標準21。transparent と lights は true / false です。</dd>
+<dt>objects.json</dt><dd>標準配置物の配列。type、x、y、z、angle（ラジアン）を指定。lamp は alwaysOn が true なら常時、false なら夜だけ点灯します。空配列で全配置を消すため注意してください。</dd>
+<dt>models.json</dt><dd>OBJの path、kind、x、y、z、scale（最大辺の長さ）、angle（度）。位置や回転を変更できます。参照先と個数は維持します。</dd>
+<dt>scene.json</dt><dd>settings、objects、models をまとめて変更します。AIが扱う範囲です。</dd>
+<dt>archive.json</dt><dd>settings、objects、files を収録。files はフォルダ、メモ、配置の控え、OBJの元テキストと配置情報の全件です。アバターやログイン情報、APIキーは含みません。</dd>
+</dl>
+<pre>cd /dome
+ls
+cat settings.json
+write settings.json {"gravity":12,"lights":true}
+edit scene.json
+cd /</pre>
+<p><code>write</code> は即時保存です。設定では指定した項目だけを更新し、配列は全件を置換します。長い内容や空白を厳密に残す場合は <code>edit</code> で編集し、保存前に確認してください。JSONのキーと文字列はダブルクォートで囲みます。</p>
+<h3>自分のフォルダを作る</h3>
+<pre>mkdir /work
+cd /work
+write note.txt 入口の照明を調整する
+append note.txt 重力は12
+save-layout lights.json
+tree /
+cd ..</pre>
+<p>絶対パスは / から、相対パスは現在地から指定します。名前に空白は使わず、親フォルダを先に作ります。通常の write は新規作成です。load-layout は今の配置に追加します。rm はファイル削除、rmdir は空のフォルダ削除です。</p>
+<h2 id="models">03　OBJを保存する</h2>
+<pre>mkdir /models
+cd /models
+import-obj 4 0 3 2
+get-obj
+rotate-obj 1 90
+scale-obj 1 3
+move-obj 1 6 0 2</pre>
+<p>ファイル選択後、元のOBJと配置を一緒に保存します。最大8個。最大辺は0.1〜8 m。各モデルは頂点3万、三角形5万まで。面を含むOBJに対応し、単色表示で当たり判定・MTL・テクスチャはありません。削除は <code>remove-obj 1</code>。保存先は /dome の外にしてください。</p>
+<p>1人あたり合計1 MiB（1,048,576バイト）。配置、設定、ファイル、アバター画像と設定を含みます。JSONの記号や改行の分も必要です。ファイルとフォルダは計256件まで。保存エラー時は空き容量を確認し、別画面での変更があれば再読み込みしてください。</p>
+<h2 id="ai">04　AIに変更案を依頼する</h2>
+<p>「AI 接続設定」で信頼できるAPIの完全なHTTPS URL、APIキー、モデル名を入力して適用します。キーは Bearer 認証で送信し、シェルを閉じると破棄します。APIにはブラウザからのCORS許可が必要です。キーはコマンドやメモに入力しないでください。</p>
+<pre>ask-ai 低重力で遊べるドームの案を考えて
+ask-dome 重力を12にして既存のランプをすべて常時点灯にして</pre>
+<p><code>ask-ai</code> は質問文のみを送ります。<code>ask-dome</code> は依頼文に加えて scene.json を送ります。モデルのパスも含みます。元のOBJやメモは送りません。AIが返したJSONを確認し、意図した変更だけなら保存します。キャンセルすれば反映されません。</p>
+<p>モデル名があると <code>{"model":"…","messages":[{"role":"user","content":"…"}]}</code> をPOSTし、choices[0].message.content を読みます。空欄なら <code>{"message":"…"}</code> を送り <code>{"reply":"…"}</code> を受け取ります。編集用の回答はコードブロックを付けず、完全なシーンJSONを文字列で返してください。</p>
+<h2 id="reference">05　コマンド一覧</h2><input id="query" type="search" placeholder="コマンド名や用途で検索　例：lamp、配置" aria-label="コマンドを検索"><p id="total" aria-live="polite"></p>
+<main><article><code>add-object</code><span>種類 X Y Z [角度]   例 add-object lamp 4 0 2</span></article>
+<article><code>append</code><span>パス 追記</span></article>
+<article><code>ask-ai</code><span>質問文　設定したAPIに質問を送る</span></article>
+<article><code>ask-dome</code><span>依頼文 現在のシーンを送信し変更案を確認</span></article>
+<article><code>cat</code><span>パス　メモやドームJSONを読む</span></article>
+<article><code>cd</code><span>パス</span></article>
+<article><code>clear</code><span>表示を消去</span></article>
+<article><code>connect-ai</code><span>API設定を開く   質問専用のJSON APIを指定</span></article>
+<article><code>copy-object</code><span>番号 X Y Z</span></article>
+<article><code>count-beacon</code><span>ビーコンの数</span></article>
+<article><code>count-bench</code><span>ベンチの数</span></article>
+<article><code>count-block</code><span>ブロックの数</span></article>
+<article><code>count-glass</code><span>ガラスの数</span></article>
+<article><code>count-lamp</code><span>照明の数</span></article>
+<article><code>count-object</code><span>配置合計</span></article>
+<article><code>count-orb</code><span>オーブの数</span></article>
+<article><code>count-pillar</code><span>柱の数</span></article>
+<article><code>count-planter</code><span>花壇の数</span></article>
+<article><code>count-sofa</code><span>ソファの数</span></article>
+<article><code>count-stairs</code><span>階段の数</span></article>
+<article><code>count-table</code><span>テーブルの数</span></article>
+<article><code>count-tree</code><span>樹の数</span></article>
+<article><code>cp</code><span>ファイル 新パス</span></article>
+<article><code>disconnect-ai</code><span>AI接続先を解除</span></article>
+<article><code>distance</code><span>X Y Z</span></article>
+<article><code>download</code><span>ファイル</span></article>
+<article><code>edit</code><span>パス JSON編集</span></article>
+<article><code>exit</code><span>探索へ戻る</span></article>
+<article><code>export-layout</code><span>配置をJSONに書き出す</span></article>
+<article><code>find</code><span>名前の一部</span></article>
+<article><code>get-ai</code><span>接続先確認</span></article>
+<article><code>get-dome</code><span>現在地・重力・照明・所有者権限を表示</span></article>
+<article><code>get-glass</code><span>透過状態</span></article>
+<article><code>get-gravity</code><span>重力</span></article>
+<article><code>get-lamps</code><span>照明モード一覧</span></article>
+<article><code>get-light</code><span>天井照明</span></article>
+<article><code>get-obj</code><span>OBJ一覧</span></article>
+<article><code>get-object</code><span>[種類]   配置物の番号と座標</span></article>
+<article><code>get-owner</code><span>所有者名</span></article>
+<article><code>get-position</code><span>現在座標</span></article>
+<article><code>get-storage</code><span>保存容量と空き容量</span></article>
+<article><code>get-time</code><span>現在時刻</span></article>
+<article><code>get-title</code><span>ドーム名</span></article>
+<article><code>get-types</code><span>配置可能な種類</span></article>
+<article><code>get-view</code><span>視点角度</span></article>
+<article><code>grep</code><span>メモ内を検索</span></article>
+<article><code>help</code><span>このガイドのURLを表示</span></article>
+<article><code>import-layout</code><span>JSONの配置を追加保存（全件検査）</span></article>
+<article><code>import-obj</code><span>X Y Z [最大辺m]   現在のフォルダにOBJを保存</span></article>
+<article><code>inspect</code><span>配置番号</span></article>
+<article><code>list-beacon</code><span>ビーコンの配置一覧</span></article>
+<article><code>list-bench</code><span>ベンチの配置一覧</span></article>
+<article><code>list-block</code><span>ブロックの配置一覧</span></article>
+<article><code>list-glass</code><span>ガラスの配置一覧</span></article>
+<article><code>list-lamp</code><span>照明の配置一覧</span></article>
+<article><code>list-orb</code><span>オーブの配置一覧</span></article>
+<article><code>list-pillar</code><span>柱の配置一覧</span></article>
+<article><code>list-planter</code><span>花壇の配置一覧</span></article>
+<article><code>list-sofa</code><span>ソファの配置一覧</span></article>
+<article><code>list-stairs</code><span>階段の配置一覧</span></article>
+<article><code>list-table</code><span>テーブルの配置一覧</span></article>
+<article><code>list-tree</code><span>樹の配置一覧</span></article>
+<article><code>load-layout</code><span>配置ファイル 追加読込</span></article>
+<article><code>look-at</code><span>X Y Z</span></article>
+<article><code>ls</code><span>[パス]</span></article>
+<article><code>mkdir</code><span>パス</span></article>
+<article><code>move-obj</code><span>番号 X Y Z</span></article>
+<article><code>move-object</code><span>番号 X Y Z</span></article>
+<article><code>mv</code><span>元パス 新パス</span></article>
+<article><code>nearest</code><span>最寄りの配置物</span></article>
+<article><code>offset-object</code><span>番号 ΔX ΔY ΔZ</span></article>
+<article><code>place-beacon</code><span>ビーコン X Y Z [角度]</span></article>
+<article><code>place-bench</code><span>ベンチ X Y Z [角度]</span></article>
+<article><code>place-block</code><span>ブロック X Y Z [角度]</span></article>
+<article><code>place-glass</code><span>ガラス X Y Z [角度]</span></article>
+<article><code>place-lamp</code><span>照明 X Y Z [角度]</span></article>
+<article><code>place-orb</code><span>オーブ X Y Z [角度]</span></article>
+<article><code>place-pillar</code><span>柱 X Y Z [角度]</span></article>
+<article><code>place-planter</code><span>花壇 X Y Z [角度]</span></article>
+<article><code>place-sofa</code><span>ソファ X Y Z [角度]</span></article>
+<article><code>place-stairs</code><span>階段 X Y Z [角度]</span></article>
+<article><code>place-table</code><span>テーブル X Y Z [角度]</span></article>
+<article><code>place-tree</code><span>樹 X Y Z [角度]</span></article>
+<article><code>pwd</code><span>現在のフォルダ</span></article>
+<article><code>remove-obj</code><span>番号   読み込んだOBJを取り除く</span></article>
+<article><code>remove-object</code><span>番号   配置物を削除</span></article>
+<article><code>reset-gravity</code><span>標準重力</span></article>
+<article><code>reset-view</code><span>正面を向く</span></article>
+<article><code>rm</code><span>ファイル</span></article>
+<article><code>rmdir</code><span>空フォルダ</span></article>
+<article><code>rotate-obj</code><span>番号 角度</span></article>
+<article><code>rotate-object</code><span>番号 角度</span></article>
+<article><code>save-layout</code><span>保存パス</span></article>
+<article><code>scale-obj</code><span>番号 最大辺m</span></article>
+<article><code>search-help</code><span>このガイドのURLを表示</span></article>
+<article><code>set-accent</code><span>violet cyan pink mint amber</span></article>
+<article><code>set-glass</code><span>on | off   ドーム透過</span></article>
+<article><code>set-gravity</code><span>2～60   標準 21。小さいほど浮きやすい</span></article>
+<article><code>set-lamp</code><span>番号 night | always   個別照明</span></article>
+<article><code>set-light</code><span>on | off   不透明ドームの天井照明</span></article>
+<article><code>set-position</code><span>X Y Z   足元を移動（ドーム中心が原点）</span></article>
+<article><code>set-title</code><span>新しい名前</span></article>
+<article><code>set-view</code><span>方位角 仰角   度単位</span></article>
+<article><code>stat</code><span>パス</span></article>
+<article><code>tree</code><span>[パス]</span></article>
+<article><code>turn-object</code><span>番号 回転量</span></article>
+<article><code>upload-json</code><span>パス JSONファイルを読み込み、確認後に保存</span></article>
+<article><code>write</code><span>パス 本文　メモ作成または専用JSONの更新</span></article></main>
+<script>
+const q=document.querySelector('#query'),rows=[...document.querySelectorAll('article')];
+function filter(){let n=0;for(const row of rows){row.hidden=!row.textContent.toLowerCase().includes(q.value.trim().toLowerCase());if(!row.hidden)n++}document.querySelector('#total').textContent=n+' / '+rows.length+' 件'}
+q.oninput=filter;filter();
+</script></html>
