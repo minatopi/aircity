@@ -11,7 +11,7 @@ const day = 86400000;
 const objects = new Set(['orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
 export function validObjects(items) {
   return Array.isArray(items) && items.length <= 240 && items.every(item =>
-    item && objects.has(item.type) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
+    item && objects.has(item.type) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
     Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && item.y >= 0 && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 
@@ -45,13 +45,32 @@ export function equal(a, b) {
   for (let n = 0; n < a.length; n++) mismatch |= a.charCodeAt(n) ^ b.charCodeAt(n);
   return mismatch === 0;
 }
+const quota=1048576;
+function avatarSize(config){
+  return config ? encoder.encode(config).length+Object.values(JSON.parse(config).imageBytes??{}).reduce((sum,n)=>sum+n,0) : 0;
+}
+function validDrive(files){
+  if(!Array.isArray(files)||files.length>256)return false;
+  const folders=new Set(['/']),names=new Set();
+  let models=0;
+  for(const f of files){
+    if(!f||typeof f.path!=='string'||f.path.length>180||!/^\/[^\\\x00-\x1f]+$/u.test(f.path)||names.has(f.path)||
+      f.path.slice(1).split('/').some(p=>!p.trim()||p==='.'||p==='..')||!['dir','obj','text','layout'].includes(f.kind))return false;
+    names.add(f.path);
+    if(f.kind==='dir')folders.add(f.path);
+    else if(typeof f.text!=='string')return false;
+    if(f.kind==='obj' && (++models>8||![f.x,f.y,f.z,f.scale,f.angle].every(Number.isFinite)||f.scale<.1||f.scale>8||f.y<0||
+       Math.hypot(Math.hypot(f.x,f.z)+f.scale*.71,(f.y+f.scale)/.77)>33.5||!/^\s*f\s/m.test(f.text)))return false;
+  }
+  return files.every(f=>folders.has(f.path.slice(0,f.path.lastIndexOf('/'))||'/'));
+}
 function publicDome(row) {
   const dome = JSON.parse(row.dome);
   return { id: row.id, name: row.name, slot: row.slot, title: '', accent: 'violet', ...dome };
 }
 function profile(row) {
   return {
-    dome: publicDome(row),
+    dome: {...publicDome(row),avatarBytes:avatarSize(row.avatar_config)},
     avatar: row.avatar_config ? row.avatar_version : null,
     starter: 'pilot-' + row.slot
   };
@@ -160,6 +179,7 @@ export async function accountApi(request, env, audit = {}) {
     const active = row && (row.daily_from <= row.daily_to
       ? minute >= row.daily_from && minute < row.daily_to
       : minute >= row.daily_from || minute < row.daily_to);
+    if(active) {const d=JSON.parse(row.dome);delete d.drive;row.dome=JSON.stringify(d)}
     return active ? json({ ...publicDome(row), canLand: !!row.can_land, invitation: invite })
       : error('招待は無効か、利用時間外です。', 404);
   }
@@ -211,7 +231,7 @@ export async function accountApi(request, env, audit = {}) {
   if (method === 'GET' && path === '/api/domes') {
     const after = Number(url.searchParams.get('after') || 0);
     if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
-    const { results } = await query('SELECT id,name,slot,dome FROM users WHERE slot>? ORDER BY slot LIMIT 81', after).all();
+    const { results } = await query("SELECT id,name,slot,json_remove(dome,'$.drive') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after).all();
     return json({
       domes: results.slice(0, 80).map(row => {
         const { objects, ...dome } = publicDome(row);
@@ -240,12 +260,48 @@ export async function accountApi(request, env, audit = {}) {
     await query('DELETE FROM sessions WHERE token=?', token).run();
     return json({});
   }
+  // Older profiles stored image URLs without byte counts. Measure once on the next save.
+  if(method==='PUT' && (path==='/api/dome'||path==='/api/avatar') && me.avatar_config){
+    const config=JSON.parse(me.avatar_config);
+    const sizes=config.imageBytes??={};
+    const missing=[...new Set(config.expressions.flatMap(f=>[f.front,f.back]))].filter(ref=>!sizes[ref]);
+    if(missing.length){
+      try{
+        await Promise.all(missing.map(async ref=>{
+          if(/^d1:[a-f0-9-]{36}$/.test(ref)){
+            const row=await query('SELECT png FROM avatar_images WHERE id=? AND owner=?',ref.slice(3),me.id).first();
+            sizes[ref]=atob(row.png).length;
+          }else{
+            let url=imageUrl(ref);
+            for(let i=0;url&&i<3;i++){
+              const response=await fetch(url,{redirect:'manual',signal:AbortSignal.timeout(8000)});
+              if(response.ok){sizes[ref]=(await response.arrayBuffer()).byteLength;break}
+              const next=response.headers.get('Location');
+              url=next&&imageUrl(new URL(next,url).href);
+            }
+          }
+          if(!sizes[ref])throw Error('image size');
+        }));
+        me.avatar_config=JSON.stringify(config);
+        await query('UPDATE users SET avatar_config=? WHERE id=? AND avatar_version IS ?',me.avatar_config,me.id,me.avatar_version).run();
+      }catch{
+        if(path==='/api/dome')return error('既存画像の容量を取得できません。再試行してください。',503);
+      }
+    }
+  }
   if (path === '/api/dome' && method === 'PUT') {
-    const { transparent, lights = true, objects: items, title = '', accent = 'violet' } = await read(request, 35000);
-    if (typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items) || typeof title !== 'string' ||
+    const old=JSON.parse(me.dome);
+    const { drive=old.drive??[],driveVersion=0,transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, quota+8192);
+    if (!Number.isFinite(gravity) || gravity < 2 || gravity > 60 || typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items) || typeof title !== 'string' ||
         Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
-    const row = await query('UPDATE users SET dome=? WHERE id=? RETURNING *', JSON.stringify({ transparent, lights, objects: items, title: title.trim(), accent }), me.id).first();
-    return json(publicDome(row));
+    if(!validDrive(drive))return error('フォルダまたはOBJの設定が無効です。');
+    const changed=JSON.stringify(drive)!==JSON.stringify(old.drive??[]);
+    const avatarBytes=avatarSize(me.avatar_config);
+    const data=JSON.stringify({transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,driveVersion:(old.driveVersion??0)+Number(changed)});
+    if(encoder.encode(data).length+avatarBytes>quota)return error('保存容量 1 MiB を超えます。不要なファイルを削除してください。',413);
+    const row=await query("UPDATE users SET dome=? WHERE id=? AND avatar_version IS ? AND COALESCE(json_extract(dome,'$.driveVersion'),0)=? RETURNING *",data,me.id,me.avatar_version,driveVersion).first();
+    if(!row)return error('保存内容が別画面で更新されました。再読み込みしてください。',409);
+    return json({...publicDome(row),avatarBytes});
   }
   if (method==='POST' && path==='/api/history') {
     const {id,kind,from=null,to=null,lane=null}=await read(request,2048);
@@ -324,6 +380,18 @@ export async function accountApi(request, env, audit = {}) {
   if (path === '/api/avatar' && method === 'PUT') {
     const avatar = await read(request);
     if (!validAvatarSettings(avatar)) return error('アバターの設定を確認してください。');
+    const previous=JSON.parse(me.avatar_config||"null");
+    const refs=new Set(avatar.expressions.flatMap(f=>[f.front,f.back]));
+    let uploadBytes=0;
+    const reused=new Set();
+    for(const ref of refs){
+      if(ref.startsWith("data:image/png;base64,")){
+        try{uploadBytes+=atob(ref.slice(22)).length}catch{return error('PNGの内容を確認してください。')}
+      }else if(!ref.startsWith('/api/appearance/'+me.avatar_version+'/'))return error('画像の参照が無効です。');
+      else {const [,index,side]=ref.split("/").slice(-3);reused.add(previous?.expressions[index]?.[side])}
+    }
+    for(const ref of reused){const n=previous?.imageBytes?.[ref];if(!n)return error("既存画像の容量を確認できません。",503);uploadBytes+=n}
+    if(uploadBytes+encoder.encode(me.dome).length>quota)return error("保存容量 1 MiB を超えます。",413);
     let saved;
     try {
       saved = await storeImages(avatar, me.avatar_config ? JSON.parse(me.avatar_config) : null,
@@ -345,10 +413,12 @@ export async function accountApi(request, env, audit = {}) {
     }
     if (!saved) return error('正面と背面に、背景が透過されたPNGを使ってください。');
     const version = crypto.randomUUID();
-    const result = await query('UPDATE users SET avatar_version=?, avatar_config=? WHERE id=? AND avatar_version IS ?',
-      version, JSON.stringify(saved), me.id, me.avatar_version).run();
+    const bytes=avatarSize(JSON.stringify(saved));
+    if(bytes+encoder.encode(me.dome).length>quota)return error('保存容量 1 MiB を超えます。',413);
+    const result = await query('UPDATE users SET avatar_version=?, avatar_config=? WHERE id=? AND avatar_version IS ? AND length(CAST(dome AS BLOB))<=?',
+      version, JSON.stringify(saved), me.id, me.avatar_version, quota-bytes).run();
     if (!result.meta.changes) return error('別の画面でアバターが更新されました。', 409);
-    return json({ avatar: version });
+    return json({ avatar: version,avatarBytes:bytes });
   }
   return error('ページが見つかりません。', 404);
 }

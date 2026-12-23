@@ -43,9 +43,11 @@ async function postImage(key, image) {
 }
 
 export async function storeImages(avatar, previous, version, key) {
+  const sizes = new Map();
   const existing = new Map();
   for (const [index, expression] of (previous?.expressions ?? []).entries()) {
     for (const side of ['front', 'back']) {
+      sizes.set(expression[side],previous.imageBytes?.[expression[side]]??0);
       existing.set('/api/appearance/' + version + '/' + index + '/' + side, expression[side]);
     }
   }
@@ -74,9 +76,11 @@ export async function storeImages(avatar, previous, version, key) {
       }
     }
     if (!url) throw failure;
+    sizes.set(url,binary.length);
     existing.set(face, url);
   }
   return {
+    imageBytes:Object.fromEntries([...faces].map(face=>[existing.get(face),sizes.get(existing.get(face))])),
     depth: avatar.depth,
     seatRig: { waist: avatar.seatRig.waist, knees: avatar.seatRig.knees },
     mirrored: avatar.mirrored === true,
@@ -88,7 +92,7 @@ export async function storeImages(avatar, previous, version, key) {
 }
 
 export function clientAvatar(avatar, version) {
-  const { parts, ...current } = avatar;
+  const { parts, imageBytes, ...current } = avatar;
   const regions = avatar.regions ?? (parts ?? []).flatMap((part, i) => {
     if (part.depth === 1 && part.angle === 0) return [];
     const top = i / 3, bottom = (i + 1) / 3;
