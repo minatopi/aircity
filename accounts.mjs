@@ -304,8 +304,16 @@ export async function accountApi(request, env, audit = {}) {
         !await query('SELECT id FROM users WHERE id=?',recipient).first())) return error('招待するユーザーを選んでください。');
       const invitation = query('INSERT INTO invites(token,owner,expires,starts,enabled,can_land,daily_from,daily_to,recipient) VALUES (?,?,?,?,?,?,?,?,?)',
         id, me.id, expires, starts, +enabled, +canLand, dailyFrom, dailyTo,recipient);
-      if (recipient && enabled) await db.batch([invitation,notification(query,recipient,id,'invite',me.name,id,now)]);
-      else await invitation.run();
+      // Direct invitations are also delivered by /invitations. The inbox is optional.
+      await invitation.run();
+      if (recipient && enabled) {
+        try {
+          await notification(query,recipient,id,'invite',me.name,id,now).run();
+        } catch (cause) {
+          console.warn('Invite saved, inbox notification failed',cause.message);
+          return json({ invite:id, notified:false });
+        }
+      }
     }
     return json({ invite: id });
   }

@@ -139,6 +139,12 @@ async function dispatch(request, env, url, audit) {
       return json({ error: 'リクエストが無効です。' }, 400);
     }
     console.error(error);
+    if (['/api/invite','/api/invitations','/api/visit'].includes(url.pathname)) {
+      if (/no such (column|table)|has no column named/i.test(error.message)) {
+        return json({error:'招待用のデータベース更新が必要です。管理者にお知らせください。',code:'INVITE_SCHEMA'},503);
+      }
+      return json({error:'招待の処理に失敗しました。発行済みの一覧を確認してから再試行してください。'},500);
+    }
     return json({ error: '保存サービスに接続できません。' }, 500);
   }
 }
