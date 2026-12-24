@@ -9,9 +9,25 @@ const json = (data, status = 200, headers = {}) => Response.json(data, {
 const error = (message, status = 400, code) => json({ error: message, ...(code ? { code } : {}) }, status);
 const day = 86400000;
 const objects = new Set(['orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
-export function validObjects(items) {
+const readyInvites=new WeakSet();
+async function ensureInvites(db){
+  if(readyInvites.has(db))return;
+  const columns=async()=>new Set((await db.prepare("SELECT name FROM pragma_table_info('invites')").bind().all()).results.map(r=>r.name));
+  const present=await columns();
+  if(!present.size)await db.prepare('CREATE TABLE IF NOT EXISTS invites(token TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id),expires INTEGER NOT NULL)').bind().run();
+  const fields={starts:'INTEGER NOT NULL DEFAULT 0',enabled:'INTEGER NOT NULL DEFAULT 1',can_land:'INTEGER NOT NULL DEFAULT 1',daily_from:'INTEGER NOT NULL DEFAULT 0',daily_to:'INTEGER NOT NULL DEFAULT 1440',recipient:'TEXT'};
+  for(const [name,type] of Object.entries(fields)){
+    if(present.has(name))continue;
+    try{await db.prepare('ALTER TABLE invites ADD COLUMN '+name+' '+type).bind().run()}
+    catch(e){if(!(await columns()).has(name))throw e}
+  }
+  if(!present.has('recipient'))await db.prepare('CREATE INDEX IF NOT EXISTS invites_recipient ON invites(recipient)').bind().run();
+  readyInvites.add(db);
+}
+export function validObjects(items,drive=[]) {
+  const tools=new Set(drive.filter(f=>f.kind==='obj'&&f.toolId).map(f=>'tool:'+f.toolId));
   return Array.isArray(items) && items.length <= 240 && items.every(item =>
-    item && objects.has(item.type) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
+    item && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
     Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && item.y >= 0 && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 
@@ -52,14 +68,20 @@ function avatarSize(config){
 function validDrive(files){
   if(!Array.isArray(files)||files.length>256)return false;
   const folders=new Set(['/']),names=new Set();
+  const ids=new Set(),labels=new Set();
   let models=0;
   for(const f of files){
     if(!f||typeof f.path!=='string'||f.path.length>180||!/^\/[^\\\x00-\x1f]+$/u.test(f.path)||names.has(f.path)||
-      f.path.slice(1).split('/').some(p=>!p.trim()||p==='.'||p==='..')||!['dir','obj','text','layout'].includes(f.kind))return false;
+      f.path.slice(1).split('/').some(p=>!p.trim()||p==='.'||p==='..')||!['dir','obj','text','layout','binary'].includes(f.kind))return false;
     names.add(f.path);
     if(f.kind==='dir')folders.add(f.path);
     else if(typeof f.text!=='string')return false;
-    if(f.kind==='obj' && (++models>8||![f.x,f.y,f.z,f.scale,f.angle].every(Number.isFinite)||f.scale<.1||f.scale>8||f.y<0||
+    if(f.kind==='binary'&&(!/^[A-Za-z0-9+/]*={0,2}$/.test(f.text)||f.text.length%4))return false;
+    if(f.toolId!==undefined){
+      if(f.kind!=='obj'||typeof f.toolId!=='string'||!uuid.test(f.toolId)||ids.has(f.toolId)||typeof f.label!=='string'||!f.label.trim()||f.label.length>32||labels.has(f.label.toLowerCase()))return false;
+      ids.add(f.toolId);labels.add(f.label.toLowerCase());
+    }
+    if(f.kind==='obj' && (++models>32||![f.x,f.y,f.z,f.scale,f.angle].every(Number.isFinite)||f.scale<.1||f.scale>8||f.y<0||
        Math.hypot(Math.hypot(f.x,f.z)+f.scale*.71,(f.y+f.scale)/.77)>33.5||!/^\s*f\s/m.test(f.text)))return false;
   }
   return files.every(f=>folders.has(f.path.slice(0,f.path.lastIndexOf('/'))||'/'));
@@ -171,6 +193,7 @@ export async function accountApi(request, env, audit = {}) {
     return json({ token: session, ...profile(row) });
   }
   if (method === 'GET' && path === '/api/me') return json(me ? profile(me) : null);
+  if(me&&['/api/invite','/api/invitations','/api/visit'].includes(path))await ensureInvites(db);
   const invite = url.searchParams.get('invite');
   if (method === 'GET' && path === '/api/visit' && uuid.test(invite || '')) {
     if (!me) return error('ログインしてください。', 401);
@@ -179,7 +202,17 @@ export async function accountApi(request, env, audit = {}) {
     const active = row && (row.daily_from <= row.daily_to
       ? minute >= row.daily_from && minute < row.daily_to
       : minute >= row.daily_from || minute < row.daily_to);
-    if(active) {const d=JSON.parse(row.dome);delete d.drive;row.dome=JSON.stringify(d)}
+    if(active){
+      const d=JSON.parse(row.dome);
+      // Invitees only need the geometry used by placed tools, never the owner's files.
+      const placed=new Set(d.objects?.map(o=>o.type));
+      d.sharedTools=(d.drive??[]).filter(f=>f.toolId&&placed.has('tool:'+f.toolId)).map(f=>({
+        toolId:f.toolId,scale:f.scale,
+        text:f.text.split(/\r?\n/).filter(l=>/^\s*[vf]\s/.test(l)).map(l=>l.split('#')[0]).join('\n')
+      }));
+      delete d.drive;
+      row.dome=JSON.stringify(d);
+    }
     return active ? json({ ...publicDome(row), canLand: !!row.can_land, invitation: invite })
       : error('招待は無効か、利用時間外です。', 404);
   }
@@ -292,7 +325,7 @@ export async function accountApi(request, env, audit = {}) {
   if (path === '/api/dome' && method === 'PUT') {
     const old=JSON.parse(me.dome);
     const { drive=old.drive??[],driveVersion=0,transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, quota+8192);
-    if (!Number.isFinite(gravity) || gravity < 2 || gravity > 60 || typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items) || typeof title !== 'string' ||
+    if (!Number.isFinite(gravity) || gravity < 2 || gravity > 60 || typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items,Array.isArray(drive)?drive.filter(Boolean):[]) || typeof title !== 'string' ||
         Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
     if(!validDrive(drive))return error('フォルダまたはOBJの設定が無効です。');
     const changed=JSON.stringify(drive)!==JSON.stringify(old.drive??[]);
