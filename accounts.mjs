@@ -1,3 +1,4 @@
+import { storeAssets, getAsset, removeAssets, geometry } from './external.mjs';
 import { inboxApi, notification } from './inbox.mjs';
 import { validAvatarSettings } from './validate-avatar.mjs';
 import { clientAvatar, imageUrl, storeImages } from './imgbb.mjs';
@@ -74,21 +75,23 @@ function validDrive(files){
     if(!f||typeof f.path!=='string'||f.path.length>180||!/^\/[^\\\x00-\x1f]+$/u.test(f.path)||names.has(f.path)||
       f.path.slice(1).split('/').some(p=>!p.trim()||p==='.'||p==='..')||!['dir','obj','text','layout','binary'].includes(f.kind))return false;
     names.add(f.path);
-    if(f.kind==='dir')folders.add(f.path);
-    else if(typeof f.text!=='string')return false;
-    if(f.kind==='binary'&&(!/^[A-Za-z0-9+/]*={0,2}$/.test(f.text)||f.text.length%4))return false;
+    if(f.kind==='dir'){if(f.remote||f.text!==undefined)return false;folders.add(f.path)}
+    const remote=f.text===undefined&&typeof f.remote==='string'&&uuid.test(f.remote);
+    if(f.kind!=='dir'&&!remote&&typeof f.text!=='string')return false;
+    if(!remote&&f.kind==='binary'&&(!/^[A-Za-z0-9+/]*={0,2}$/.test(f.text)||f.text.length%4))return false;
     if(f.toolId!==undefined){
       if(f.kind!=='obj'||typeof f.toolId!=='string'||!uuid.test(f.toolId)||ids.has(f.toolId)||typeof f.label!=='string'||!f.label.trim()||f.label.length>32||labels.has(f.label.toLowerCase()))return false;
       ids.add(f.toolId);labels.add(f.label.toLowerCase());
     }
     if(f.kind==='obj' && (++models>32||![f.x,f.y,f.z,f.scale,f.angle].every(Number.isFinite)||f.scale<.1||f.scale>8||f.y<0||
-       Math.hypot(Math.hypot(f.x,f.z)+f.scale*.71,(f.y+f.scale)/.77)>33.5||!/^\s*f\s/m.test(f.text)))return false;
+       Math.hypot(Math.hypot(f.x,f.z)+f.scale*.71,(f.y+f.scale)/.77)>33.5||(!remote&&!/^\s*f\s/m.test(f.text))))return false;
   }
   return files.every(f=>folders.has(f.path.slice(0,f.path.lastIndexOf('/'))||'/'));
 }
 function publicDome(row) {
   const dome = JSON.parse(row.dome);
-  return { id: row.id, name: row.name, slot: row.slot, title: '', accent: 'violet', ...dome };
+  delete dome.vault;
+  return { localBytes:encoder.encode(row.dome).length,id: row.id, name: row.name, slot: row.slot, title: '', accent: 'violet', ...dome };
 }
 function profile(row) {
   return {
@@ -193,6 +196,10 @@ export async function accountApi(request, env, audit = {}) {
     return json({ token: session, ...profile(row) });
   }
   if (method === 'GET' && path === '/api/me') return json(me ? profile(me) : null);
+  if(me&&path==='/api/asset'&&method==='GET'){
+    const text=await getAsset(JSON.parse(me.dome),url.searchParams.get('id'));
+    return text===null?error('ファイルがありません。',404):json({text});
+  }
   if(me&&['/api/invite','/api/invitations','/api/visit'].includes(path))await ensureInvites(db);
   const invite = url.searchParams.get('invite');
   if (method === 'GET' && path === '/api/visit' && uuid.test(invite || '')) {
@@ -206,9 +213,15 @@ export async function accountApi(request, env, audit = {}) {
       const d=JSON.parse(row.dome);
       // Invitees only need the geometry used by placed tools, never the owner's files.
       const placed=new Set(d.objects?.map(o=>o.type));
-      d.sharedTools=(d.drive??[]).filter(f=>f.toolId&&placed.has('tool:'+f.toolId)).map(f=>({
+      const visible=(d.drive??[]).filter(f=>f.toolId&&placed.has('tool:'+f.toolId));
+      const asset=url.searchParams.get('asset');
+      if(asset){
+        if(!visible.some(f=>f.remote===asset))return error('参照できません。',403);
+        return json({text:await getAsset(d,asset,true)});
+      }
+      d.sharedTools=visible.map(f=>({
         toolId:f.toolId,scale:f.scale,
-        text:f.text.split(/\r?\n/).filter(l=>/^\s*[vf]\s/.test(l)).map(l=>l.split('#')[0]).join('\n')
+        ...(f.remote?{remote:f.remote}:{text:geometry(f.text)})
       }));
       delete d.drive;
       row.dome=JSON.stringify(d);
@@ -264,7 +277,7 @@ export async function accountApi(request, env, audit = {}) {
   if (method === 'GET' && path === '/api/domes') {
     const after = Number(url.searchParams.get('after') || 0);
     if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
-    const { results } = await query("SELECT id,name,slot,json_remove(dome,'$.drive') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after).all();
+    const { results } = await query("SELECT id,name,slot,json_remove(dome,'$.drive','$.vault','$.toolOrder') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after).all();
     return json({
       domes: results.slice(0, 80).map(row => {
         const { objects, ...dome } = publicDome(row);
@@ -287,6 +300,7 @@ export async function accountApi(request, env, audit = {}) {
       query('DELETE FROM sessions WHERE uid=?', me.id),
       query('DELETE FROM users WHERE id=?', me.id)
     ]);
+    await removeAssets(env,JSON.parse(me.dome).vault??[]);
     return json({});
   }
   if (path === '/api/logout' && method === 'POST') {
@@ -324,17 +338,40 @@ export async function accountApi(request, env, audit = {}) {
   }
   if (path === '/api/dome' && method === 'PUT') {
     const old=JSON.parse(me.dome);
-    const { drive=old.drive??[],driveVersion=0,transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, quota+8192);
+    const { drive=old.drive??[],driveVersion=0,toolOrder:requestedOrder=old.toolOrder??null,transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, 14*quota);
     if (!Number.isFinite(gravity) || gravity < 2 || gravity > 60 || typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items,Array.isArray(drive)?drive.filter(Boolean):[]) || typeof title !== 'string' ||
         Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
     if(!validDrive(drive))return error('フォルダまたはOBJの設定が無効です。');
-    const changed=JSON.stringify(drive)!==JSON.stringify(old.drive??[]);
-    const avatarBytes=avatarSize(me.avatar_config);
-    const data=JSON.stringify({transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,driveVersion:(old.driveVersion??0)+Number(changed)});
-    if(encoder.encode(data).length+avatarBytes>quota)return error('保存容量 1 MiB を超えます。不要なファイルを削除してください。',413);
-    const row=await query("UPDATE users SET dome=? WHERE id=? AND avatar_version IS ? AND COALESCE(json_extract(dome,'$.driveVersion'),0)=? RETURNING *",data,me.id,me.avatar_version,driveVersion).first();
-    if(!row)return error('保存内容が別画面で更新されました。再読み込みしてください。',409);
-    return json({...publicDome(row),avatarBytes});
+    if(driveVersion!==(old.driveVersion??0))return error('別画面の更新があります。再読み込みしてください。',409);
+    let toolOrder=requestedOrder;
+    if(Array.isArray(toolOrder)){
+      if(toolOrder.length>44||toolOrder.some(k=>typeof k!=='string'))return error('道具の並びが無効です。');
+      const before=new Set(old.drive?.filter(f=>f.toolId).map(f=>'tool:'+f.toolId));
+      const current=new Set(drive.filter(f=>f.toolId).map(f=>'tool:'+f.toolId));
+      toolOrder=toolOrder.filter(k=>objects.has(k)||current.has(k));
+      for(const key of current)if(!before.has(key)&&!toolOrder.includes(key))toolOrder.push(key);
+      if(!toolOrder.length)toolOrder=['block'];
+    }
+    if(toolOrder!==null&&(!Array.isArray(toolOrder)||!toolOrder.length||toolOrder.length>44||new Set(toolOrder).size!==toolOrder.length||
+      toolOrder.some(k=>typeof k!=='string'||(!objects.has(k)&&!(k.startsWith('tool:')&&uuid.test(k.slice(5)))))))return error('道具の並びが無効です。');
+    const created=[];
+    let committed=false;
+    try{
+      const vault=await storeAssets(env,old,drive,created);
+      const changed=JSON.stringify(drive)!==JSON.stringify(old.drive??[])||JSON.stringify(toolOrder)!==JSON.stringify(old.toolOrder??null);
+      const avatarBytes=avatarSize(me.avatar_config);
+      const data=JSON.stringify({transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,vault,driveVersion:driveVersion+Number(changed)});
+      if(encoder.encode(data).length+avatarBytes>quota)return error(env.UPLOADTHING_TOKEN?'保存容量 1 MiB を超えます。':'保存容量 1 MiB を超えます。大型ファイルには UPLOADTHING_TOKEN が必要です。',413);
+      const row=await query("UPDATE users SET dome=? WHERE id=? AND avatar_version IS ? AND COALESCE(json_extract(dome,'$.driveVersion'),0)=? RETURNING *",data,me.id,me.avatar_version,driveVersion).first();
+      if(!row)return error('保存内容が別画面で更新されました。再読み込みしてください。',409);
+      committed=true;
+      await removeAssets(env,(old.vault??[]).filter(a=>!vault.some(v=>v.id===a.id)));
+      return json({...publicDome(row),avatarBytes});
+    }catch(e){
+      if(e.storageStatus)return error(e.message,e.storageStatus);
+      if(String(e.message).includes('D1_ERROR'))throw e;
+      return error('UploadThing の保存に失敗しました。トークンと接続を確認してください。',502);
+    }finally{if(!committed)await removeAssets(env,created)}
   }
   if (method==='POST' && path==='/api/history') {
     const {id,kind,from=null,to=null,lane=null}=await read(request,2048);
