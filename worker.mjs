@@ -8,17 +8,19 @@ function runwayAt(animation, time) {
   const t = Math.max(0, Math.min(1, (time - animation.startAt) / runwayDuration));
   return animation.from + ((animation.open ? 1 : 0) - animation.from) * t;
 }
-async function currentFreight(tx,now){
-  const job=await tx.get('freight');
-  if(job?.returnAt&&now>=job.returnAt+36000){await tx.delete('freight');return null}
+async function currentShuttle(tx,now){
+  const job=await tx.get('shuttle');
+  if(job&&(now-job.updated>1800000||job.returnAt&&now>=job.returnAt+(job.target==='central'?3000:36000))){await tx.delete('shuttle');return null}
   return job??null;
 }
 async function runwayTimeline(tx, members, now) {
   const occupied = new Set([...members.values()].map(peer => peer.runway?.slice(0,-2)).filter(Boolean));
-  const cargo=await currentFreight(tx,now);
-  if(cargo){
-    if(!cargo.returnAt||now<cargo.returnAt+11000)occupied.add(cargo.owner);
-    if(now<cargo.start+11000||cargo.returnAt)occupied.add('central');
+  const shuttle=await currentShuttle(tx,now);
+  if(shuttle){
+    if(!shuttle.departed||now<shuttle.departed+11000)occupied.add(shuttle.owner);
+    if(shuttle.target&&(!shuttle.returnAt||now<shuttle.returnAt+11000))occupied.add(shuttle.target);
+    if(now<shuttle.start+11000||shuttle.returnAt)occupied.add('central');
+
   }
   const timeline = new Map(await tx.get('world:runways') || []);
   let changed = false;
@@ -50,7 +52,7 @@ export class Room {
     await this.storage.transaction(async tx=>{
       const peers=await tx.list({prefix:'peer:'});
       for(const [id,peer] of peers)if(Date.now()-peer.seen>35000)await tx.delete(id);
-      await currentFreight(tx,Date.now());
+      await currentShuttle(tx,Date.now());
     });
   }
   async fetch(request) {
@@ -86,24 +88,46 @@ export class Room {
           await tx.delete(key);
         }
       }
-      if(action==='freight'&&method==='POST'){
-        const owner=url.searchParams.get('owner'),op=url.searchParams.get('op'),item=url.searchParams.get('item');
-        let job=await currentFreight(tx,now);
-        const busy=dock=>[...members.values()].some(p=>(p.claim||p.runway)?.startsWith(dock+':'));
+      if(action==='shuttle'&&method==='POST'){
+        const p=url.searchParams,owner=p.get('owner'),op=p.get('op');
+        let job=await currentShuttle(tx,now);
+        const busy=dock=>[...members.values()].some(m=>(m.claim||m.runway)?.startsWith(dock+':'));
+        const denied=()=>json({error:'現在この操作はできません。'},409);
         if(op==='call'){
-          if(job)return json({error:'貨物機は使用中です。'},409);
-          if(busy('central')||busy(owner))return json({error:'両滑走路が空くまでお待ちください。'},409);
-          job={id:crypto.randomUUID(),owner,item,start:now};
-          await tx.put('freight',job);
-        }else if(op==='return'||op==='receive'){
-          if(!job||job.owner!==owner||job.id!==url.searchParams.get('id'))return json({error:'この便の操作権限がありません。'},403);
-          if(now<job.start+40000)return json({error:'荷下ろし中です。'},409);
-          if(op==='return'&&!job.returnAt){
-            if(busy('central'))return json({error:'中央滑走路が使用中です。'},409);
-            job.returnAt=now;await tx.put('freight',job);
+          if(job||busy('central')||busy(owner))return denied();
+          job={id:crypto.randomUUID(),owner,start:now,seats:[]};
+        }else if(op!=='status'){
+          if(!job||job.id!==p.get('id')||job.returnAt||now<job.start+33000)return denied();
+          const pilot=job.owner===owner;
+          if(op==='board'||op==='leave'){
+            if(job.departed)return denied();
+            if(op==='leave')job.seats=job.seats.filter(x=>x!==owner);
+            else if(!job.seats.includes(owner)){
+              if(!pilot&&job.seats.filter(x=>x!==job.owner).length>=3)return denied();
+              job.seats.push(owner);
+            }
+          }else{
+            if(!pilot)return json({error:'要請者のみ操縦できます。'},403);
+            if(op==='takeoff'){
+              if(job.departed||!job.seats.includes(owner))return denied();
+              job.departed=now;
+            }else if(op==='return'){
+              if(job.departed||job.seats.length||busy('central'))return denied();
+              job.returnAt=now;job.departed=now;
+            }else if(!job.departed||now<job.departed+10000)return denied();
+            else if(op==='move')job.pose=JSON.parse(p.get('pose'));
+            else if(op==='approach'){
+              if(busy(p.get('dock'))||job.target)return denied();
+              job.target=p.get('dock');job.approach=now;
+            }else if(op==='land'){
+              if(!job.target||now-job.approach<3500)return denied();
+              job.seats=[];job.returnAt=now;
+            }else return denied();
           }
-        }else if(op!=='status')return json({},400);
-        return json({cargo:job,serverTime:now,runways:await runwayTimeline(tx,members,now)});
+        }
+        if(op!=='status'){job.updated=now;await tx.put('shuttle',job)}
+
+        return json({shuttle:job,serverTime:now,runways:await runwayTimeline(tx,members,now)});
       }
       if (action === 'join' && method === 'POST') {
         if (members.size >= 12) return json({}, 409);
@@ -133,7 +157,7 @@ export class Room {
         members.set(key,next);
         return json({
           peers: [...members.keys()].filter(peer => peer !== key).map(peer => peer.slice(5)), messages: member.inbox,
-          world: { serverTime: now, cargo:await currentFreight(tx,now), runways: await runwayTimeline(tx,members,now) }
+          world: { serverTime: now, shuttle:await currentShuttle(tx,now), runways: await runwayTimeline(tx,members,now) }
         });
       }
       if (signal && 'peer:' + signal.to !== key) {

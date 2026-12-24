@@ -58,12 +58,8 @@ du /models</pre>
 <p>空白を含む名前やパスには半角のダブルクォートを付けます。ファイル保存先は /dome 以外を選んでください。<code>remove-tool-items</code> は同じ道具の全配置を撤去します。ファイルは残ります。</p>
 
 <p>通常の保存領域は1人あたり1 MiB（1,048,576バイト）。画像はサイズに関係なくImgBBに保存します。画像URLを知っている人は閲覧できるため、非公開の情報を含む画像は登録しないでください。画像以外はUploadThingの設定時に1 KiB（1,024バイト）以上を暗号化して外部保存します。1件最大8 MiB、1人合計64 MiBまで。ファイル名の下に外部保存先が表示されます。通常の保存領域は配置、設定、ファイル、アバター画像と設定を含みます。JSONの記号や改行の分も必要です。ファイルとフォルダは計256件まで。保存エラー時は空き容量を確認し、別画面での変更があれば再読み込みしてください。</p>
-<h3>大型貨物機と資材</h3>
-<p>自分のドーム内で J または「貨物便」を開き、大型発電機・貯水タンク・ガントリークレーンから1台を選んで飛行要請します。1ルーム1機です。中央ドームと要請先で両レーンが空いていると出発します。約40秒で搬入が完了すると道具一覧から使えます。配置した設備を撤去すると再配置できます。</p>
-<p>貨物機は返納を命じるまで駐機します。J →「中央に返納」で離陸させると、離陸後に自分の滑走路が空きます。返納しても納品物は残ります。基本の道具に在庫制限はありません。</p>
-<pre>cargo-call generator
-cargo-status
-cargo-return</pre>
+<h3>中型旅客機</h3><p>J で要請、搭乗、離陸。要請者が操縦し、同行者は3人まで。H で着陸すると中央へ自動返却されます。/OBJ は OBJ 専用です。</p>
+
 <h2 id="ai">04　AIに変更案を依頼する</h2>
 <p>「AI 接続設定」で信頼できるAPIの完全なHTTPS URL、APIキー、モデル名を入力して適用します。キーは Bearer 認証で送信し、シェルを閉じると破棄します。APIにはブラウザからのCORS許可が必要です。キーはコマンドやメモに入力しないでください。</p>
 <pre>ask-ai 低重力で遊べるドームの案を考えて
@@ -72,9 +68,7 @@ ask-dome 重力を12にして既存のランプをすべて常時点灯にして
 <p>モデル名があると <code>{"model":"…","messages":[{"role":"user","content":"…"}]}</code> をPOSTし、choices[0].message.content を読みます。空欄なら <code>{"message":"…"}</code> を送り <code>{"reply":"…"}</code> を受け取ります。編集用の回答はコードブロックを付けず、完全なシーンJSONを文字列で返してください。</p>
 <h2 id="reference">05　コマンド一覧</h2><input id="query" type="search" placeholder="コマンド名や用途で検索　例：lamp、配置" aria-label="コマンドを検索"><p id="total" aria-live="polite"></p>
 <main>
-<article><code>cargo-call</code><span>generator / waterTank / crane　貨物便を要請</span></article>
-<article><code>cargo-status</code><span>便の運航状況を取得</span></article>
-<article><code>cargo-return</code><span>納品後に中央格納庫へ返納</span></article><article><code>add-object</code><span>種類 X Y Z [角度]   例 add-object lamp 4 0 2</span></article>
+
 <article><code>append</code><span>パス 追記</span></article>
 <article><code>ask-ai</code><span>質問文　設定したAPIに質問を送る</span></article>
 <article><code>ask-dome</code><span>依頼文 現在のシーンを送信し変更案を確認</span></article>
