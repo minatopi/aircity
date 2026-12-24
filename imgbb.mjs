@@ -10,6 +10,13 @@ export function imageUrl(value) {
   }
 }
 
+export async function uploadDriveImage(key,base64){
+  const {response,body}=await postImage(key,base64);
+  const url=imageUrl(body?.data?.image?.url)||imageUrl(body?.data?.url);
+  if(!response.ok||!url||body?.success===false)throw Error('IMGBB_UPLOAD_FAILED');
+  return url;
+}
+
 async function postImage(key, image) {
   let url = new URL('https://api.imgbb.com/1/upload');
   url.searchParams.set('key', key);

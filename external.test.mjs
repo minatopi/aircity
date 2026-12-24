@@ -33,3 +33,33 @@ test('small files stay local and oversize uploads are rejected',async()=>{
   assert.deepEqual(await storeAssets({}, {},files,[]),[]);
   await assert.rejects(storeAssets({UPLOADTHING_TOKEN:'test-only'},{},[{kind:'text',text:'a'.repeat(8388609)}],[]),e=>e.storageStatus===413);
 });
+test('UploadThing uses a 1024-byte boundary, measured before base64',async()=>{
+  const files=[{kind:'text',text:'a'.repeat(1023)},{kind:'text',text:'あ'.repeat(341)+'a'},
+    {kind:'binary',text:btoa('z'.repeat(1023))},{kind:'binary',text:btoa('z'.repeat(1024))}];
+  const vault=await storeAssets({UPLOADTHING_TOKEN:'test'}, {},files,[],async()=>({data:{key:'mock',ufsUrl:'https://example.invalid/file'}}));
+  assert.equal(vault.length,2);
+  assert.deepEqual(files.map(f=>f.provider),[undefined,'uploadthing',undefined,'uploadthing']);
+});
+test('ImgBB takes precedence for small and large images and restores binary data',async t=>{
+  const images=new Map();
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    if(opts.method==='POST'){
+      assert.equal(new URL(url).hostname,'api.imgbb.com');
+      const target='https://i.ibb.co/test/'+images.size+'.png';
+      images.set(target,opts.body.get('image'));
+      return Response.json({success:true,data:{image:{url:target}}});
+    }
+    return new Response(Buffer.from(images.get(url),'base64'));
+  });
+  const files=[8,2048].map(n=>({path:'/pic'+n+'.png',kind:'binary',text:btoa('12345678'+'z'.repeat(n))}));
+  const originals=files.map(f=>f.text);
+  const env={IMGBB_API_KEY:'test',UPLOADTHING_TOKEN:'test'};
+  const vault=await storeAssets(env,{},files,[],()=>assert.fail('image went to UploadThing'));
+  assert.equal(vault.length,2);
+  for(const [i,f] of files.entries()){
+    assert.equal(f.provider,'imgbb');
+    assert.equal(await getAsset({vault},f.remote),originals[i]);
+  }
+  assert.deepEqual(await storeAssets(env,{vault},files,[]),vault);
+  assert.equal(images.size,2);
+});

@@ -1,5 +1,20 @@
 ﻿import { UTApi } from 'uploadthing/server';
 
+import { uploadDriveImage } from './imgbb.mjs';
+
+function isImage(file){
+  if(file.kind!=='binary')return false;
+  const header=atob(file.text.slice(0,32));
+  return header.startsWith('\x89PNG\r\n\x1a\n')||header.startsWith('\xff\xd8\xff')||
+    /^GIF8[79]a/.test(header)||/^RIFF....WEBP/s.test(header)||header.startsWith('BM')||
+    /^....ftyp(avif|avis|heic|heix|mif1)/s.test(header)||/\.(png|jpe?g|gif|webp|bmp|avif|heic|tiff?|ico)$/i.test(file.path??'');
+}
+function toBase64(buffer){
+  const bytes=new Uint8Array(buffer);
+  let binary='';
+  for(let i=0;i<bytes.length;i+=8192)binary+=String.fromCharCode(...bytes.subarray(i,i+8192));
+  return btoa(binary);
+}
 const encoder=new TextEncoder();
 const mib=1024*1024;
 const encode=bytes=>btoa(String.fromCharCode(...bytes));
@@ -8,6 +23,7 @@ const client=env=>new UTApi({token:env.UPLOADTHING_TOKEN});
 const storageError=(message,status=400)=>Object.assign(new Error(message),{storageStatus:status});
 
 export async function removeAssets(env,assets){
+  assets=assets.filter(a=>a.key&&a.provider!=='imgbb');
   if(!assets.length)return;
   try{
     const result=await client(env).deleteFiles(assets.map(a=>a.key));
@@ -19,7 +35,11 @@ export async function getAsset(dome,id,geometryOnly=false){
   const info=dome.vault?.find(a=>a.id===id);
   if(!info)return null;
   const res=await fetch(info.url,{redirect:'error',signal:AbortSignal.timeout(20000)});
-  if(!res.ok)throw storageError('UploadThing から読み込めません。',502);
+  if(!res.ok)throw storageError((info.provider==='imgbb'?'ImgBB':'UploadThing')+' から読み込めません。',502);
+  if(info.provider==='imgbb'){
+    if(geometryOnly)return null;
+    return toBase64(await res.arrayBuffer());
+  }
   const key=await crypto.subtle.importKey('raw',decode(info.secret),'AES-GCM',false,['decrypt']);
   const content=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode(info.iv)},key,await res.arrayBuffer());
   const text=new TextDecoder().decode(content);
@@ -34,6 +54,7 @@ export async function storeAssets(env,old,files,created,upload=async file=>clien
   const vault=new Map();
   let total=0;
   for(const file of files){
+    delete file.provider;
     if(file.kind==='dir')continue;
     if(file.remote&&file.text===undefined){
       const known=old.vault?.find(a=>a.id===file.remote&&a.kind===file.kind);
@@ -41,16 +62,29 @@ export async function storeAssets(env,old,files,created,upload=async file=>clien
       if(!vault.has(known.id))total+=known.bytes;
       vault.set(known.id,known);
       file.bytes=known.bytes;
+      file.provider=known.provider??'uploadthing';
       continue;
     }
     delete file.remote;
     delete file.bytes;
     const bytes=encoder.encode(file.text);
     const size=file.kind==='binary'?Math.floor(bytes.length*3/4)-Number(file.text.endsWith('='))-Number(file.text.endsWith('==')):bytes.length;
-    if(size<256*1024||!env.UPLOADTHING_TOKEN)continue;
+    const image=isImage(file);
+    if(!image&&(size<1024||!env.UPLOADTHING_TOKEN))continue;
+    if(image&&!env.IMGBB_API_KEY?.trim())throw storageError('画像保存には IMGBB_API_KEY が必要です。',503);
     if(size>8*mib)throw storageError('1ファイルは8 MiBまでです。',413);
     total+=size;
     if(total>64*mib)throw storageError('大型ファイルの合計は64 MiBまでです。',413);
+    if(image){
+      let url;
+      try{url=await uploadDriveImage(env.IMGBB_API_KEY.trim(),file.text)}
+      catch{throw storageError('ImgBB に画像を保存できません。画像形式とキーを確認してください。',502)}
+      const id=crypto.randomUUID();
+      vault.set(id,{id,provider:'imgbb',url,bytes:size,kind:file.kind});
+      delete file.text;
+      Object.assign(file,{remote:id,bytes:size,provider:'imgbb'});
+      continue;
+    }
     const secret=crypto.getRandomValues(new Uint8Array(32)),iv=crypto.getRandomValues(new Uint8Array(12));
     const key=await crypto.subtle.importKey('raw',secret,'AES-GCM',false,['encrypt']);
     const encrypted=await crypto.subtle.encrypt({name:'AES-GCM',iv},key,bytes);
@@ -62,6 +96,7 @@ export async function storeAssets(env,old,files,created,upload=async file=>clien
     vault.set(id,asset);
     delete file.text;
     file.remote=id;
+    file.provider='uploadthing';
     file.bytes=size;
   }
   if(total>64*mib)throw storageError('大型ファイルの合計は64 MiBまでです。',413);
