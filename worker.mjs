@@ -8,8 +8,18 @@ function runwayAt(animation, time) {
   const t = Math.max(0, Math.min(1, (time - animation.startAt) / runwayDuration));
   return animation.from + ((animation.open ? 1 : 0) - animation.from) * t;
 }
+async function currentFreight(tx,now){
+  const job=await tx.get('freight');
+  if(job?.returnAt&&now>=job.returnAt+36000){await tx.delete('freight');return null}
+  return job??null;
+}
 async function runwayTimeline(tx, members, now) {
   const occupied = new Set([...members.values()].map(peer => peer.runway?.slice(0,-2)).filter(Boolean));
+  const cargo=await currentFreight(tx,now);
+  if(cargo){
+    if(!cargo.returnAt||now<cargo.returnAt+11000)occupied.add(cargo.owner);
+    if(now<cargo.start+11000||cargo.returnAt)occupied.add('central');
+  }
   const timeline = new Map(await tx.get('world:runways') || []);
   let changed = false;
   for (const dock of new Set([...timeline.keys(), ...occupied])) {
@@ -37,7 +47,11 @@ export class Room {
     this.env = env;
   }
   async alarm() {
-    await this.storage.deleteAll();
+    await this.storage.transaction(async tx=>{
+      const peers=await tx.list({prefix:'peer:'});
+      for(const [id,peer] of peers)if(Date.now()-peer.seen>35000)await tx.delete(id);
+      await currentFreight(tx,Date.now());
+    });
   }
   async fetch(request) {
     const url = new URL(request.url);
@@ -72,6 +86,25 @@ export class Room {
           await tx.delete(key);
         }
       }
+      if(action==='freight'&&method==='POST'){
+        const owner=url.searchParams.get('owner'),op=url.searchParams.get('op'),item=url.searchParams.get('item');
+        let job=await currentFreight(tx,now);
+        const busy=dock=>[...members.values()].some(p=>(p.claim||p.runway)?.startsWith(dock+':'));
+        if(op==='call'){
+          if(job)return json({error:'貨物機は使用中です。'},409);
+          if(busy('central')||busy(owner))return json({error:'両滑走路が空くまでお待ちください。'},409);
+          job={id:crypto.randomUUID(),owner,item,start:now};
+          await tx.put('freight',job);
+        }else if(op==='return'||op==='receive'){
+          if(!job||job.owner!==owner||job.id!==url.searchParams.get('id'))return json({error:'この便の操作権限がありません。'},403);
+          if(now<job.start+40000)return json({error:'荷下ろし中です。'},409);
+          if(op==='return'&&!job.returnAt){
+            if(busy('central'))return json({error:'中央滑走路が使用中です。'},409);
+            job.returnAt=now;await tx.put('freight',job);
+          }
+        }else if(op!=='status')return json({},400);
+        return json({cargo:job,serverTime:now,runways:await runwayTimeline(tx,members,now)});
+      }
       if (action === 'join' && method === 'POST') {
         if (members.size >= 12) return json({}, 409);
         const id = crypto.randomUUID();
@@ -95,12 +128,12 @@ export class Room {
       if (action === 'poll' && method === 'GET') {
         const claim = url.searchParams.get('runway') || '';
         const runway = /^[a-z0-9-]{1,38}:[01]$/.test(claim) ? claim : null;
-        const next = { seen: now, inbox: [], runway };
+        const next = { seen: now, inbox: [], runway,claim:runway||url.searchParams.get('claim')?.slice(0,42) };
         await tx.put(key, next);
         members.set(key,next);
         return json({
           peers: [...members.keys()].filter(peer => peer !== key).map(peer => peer.slice(5)), messages: member.inbox,
-          world: { serverTime: now, runways: await runwayTimeline(tx,members,now) }
+          world: { serverTime: now, cargo:await currentFreight(tx,now), runways: await runwayTimeline(tx,members,now) }
         });
       }
       if (signal && 'peer:' + signal.to !== key) {

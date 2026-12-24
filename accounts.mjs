@@ -9,7 +9,8 @@ const json = (data, status = 200, headers = {}) => Response.json(data, {
 });
 const error = (message, status = 400, code) => json({ error: message, ...(code ? { code } : {}) }, status);
 const day = 86400000;
-const objects = new Set(['orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
+const freightTypes=['generator','waterTank','crane'];
+const objects = new Set([...freightTypes,'orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
 const readyInvites=new WeakSet();
 async function ensureInvites(db){
   if(readyInvites.has(db))return;
@@ -274,10 +275,28 @@ export async function accountApi(request, env, audit = {}) {
     const response = await inboxApi(request,url,db,me,now,read);
     if (response) return response;
   }
+  if(method==='POST'&&path==='/api/cargo'){
+    const {room='commons',op,item,id}=await read(request,1024);
+    if(!/^[a-zA-Z0-9_-]{1,48}$/.test(room)||!['call','return','receive','status'].includes(op)||(op==='call'&&!freightTypes.includes(item)))return error('貨物便の指定が無効です。');
+    const params=new URLSearchParams({owner:me.id,op,item,id});
+    const response=await env.ROOMS.get(env.ROOMS.idFromName(room)).fetch('https://internal/freight?'+params,{method:'POST'});
+    if(!response.ok)return response;
+    const state=await response.json(),job=state.cargo;
+    if((op==='receive'||op==='return')&&job?.owner===me.id){
+      const path='$.supplies.'+job.item;
+      await query('CREATE TABLE IF NOT EXISTS cargo_receipts(id TEXT PRIMARY KEY, owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE)').run();
+      await db.batch([
+        query("UPDATE users SET dome=json_set(dome,?,COALESCE(json_extract(dome,?),0)+1,'$.lastCargo',?) WHERE id=? AND NOT EXISTS(SELECT 1 FROM cargo_receipts WHERE id=?)",path,path,job.id,me.id,job.id),
+        query("INSERT OR IGNORE INTO cargo_receipts(id,owner) VALUES (?,?)",job.id,me.id)
+      ]);
+      state.supplies=JSON.parse((await query('SELECT dome FROM users WHERE id=?',me.id).first()).dome).supplies??{};
+    }
+    return json(state);
+  }
   if (method === 'GET' && path === '/api/domes') {
     const after = Number(url.searchParams.get('after') || 0);
     if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
-    const { results } = await query("SELECT id,name,slot,json_remove(dome,'$.drive','$.vault','$.toolOrder') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after).all();
+    const { results } = await query("SELECT id,name,slot,json_remove(dome,'$.drive','$.vault','$.toolOrder','$.shortcuts','$.supplies','$.lastCargo') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after).all();
     return json({
       domes: results.slice(0, 80).map(row => {
         const { objects, ...dome } = publicDome(row);
@@ -338,31 +357,38 @@ export async function accountApi(request, env, audit = {}) {
   }
   if (path === '/api/dome' && method === 'PUT') {
     const old=JSON.parse(me.dome);
-    const { drive=old.drive??[],driveVersion=0,toolOrder:requestedOrder=old.toolOrder??null,transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, 14*quota);
+    const { drive=old.drive??[],driveVersion=0,toolOrder:requestedOrder=old.toolOrder??null,shortcuts:requestedKeys=old.shortcuts??{},transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, 14*quota);
     if (!Number.isFinite(gravity) || gravity < 2 || gravity > 60 || typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items,Array.isArray(drive)?drive.filter(Boolean):[]) || typeof title !== 'string' ||
         Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
+    if(freightTypes.some(type=>items.filter(o=>o.type===type).length>(old.supplies?.[type]??0)))return error('貨物便で資材を補給してください。');
     if(!validDrive(drive))return error('フォルダまたはOBJの設定が無効です。');
     if(driveVersion!==(old.driveVersion??0))return error('別画面の更新があります。再読み込みしてください。',409);
     let toolOrder=requestedOrder;
     if(Array.isArray(toolOrder)){
-      if(toolOrder.length>44||toolOrder.some(k=>typeof k!=='string'))return error('道具の並びが無効です。');
+      if(toolOrder.length>47||toolOrder.some(k=>typeof k!=='string'))return error('道具の並びが無効です。');
       const before=new Set(old.drive?.filter(f=>f.toolId).map(f=>'tool:'+f.toolId));
       const current=new Set(drive.filter(f=>f.toolId).map(f=>'tool:'+f.toolId));
       toolOrder=toolOrder.filter(k=>objects.has(k)||current.has(k));
       for(const key of current)if(!before.has(key)&&!toolOrder.includes(key))toolOrder.push(key);
       if(!toolOrder.length)toolOrder=['block'];
     }
-    if(toolOrder!==null&&(!Array.isArray(toolOrder)||!toolOrder.length||toolOrder.length>44||new Set(toolOrder).size!==toolOrder.length||
+    if(toolOrder!==null&&(!Array.isArray(toolOrder)||!toolOrder.length||toolOrder.length>47||new Set(toolOrder).size!==toolOrder.length||
       toolOrder.some(k=>typeof k!=='string'||(!objects.has(k)&&!(k.startsWith('tool:')&&uuid.test(k.slice(5)))))))return error('道具の並びが無効です。');
+    if(!requestedKeys||typeof requestedKeys!=='object'||Array.isArray(requestedKeys))return error('キー設定が無効です。');
+    const shortcuts={};
+    for(const [k,type] of Object.entries(requestedKeys)){
+      if(!/^[1-9]$/.test(k)||typeof type!=='string')return error('キー設定が無効です。');
+      if((objects.has(type)||drive.some(f=>f.toolId&&'tool:'+f.toolId===type))&&(!toolOrder||toolOrder.includes(type)))shortcuts[k]=type;
+    }
     const created=[];
     let committed=false;
     try{
       const vault=await storeAssets(env,old,drive,created);
-      const changed=JSON.stringify(drive)!==JSON.stringify(old.drive??[])||JSON.stringify(toolOrder)!==JSON.stringify(old.toolOrder??null);
+      const changed=JSON.stringify(shortcuts)!==JSON.stringify(old.shortcuts??{})||JSON.stringify(drive)!==JSON.stringify(old.drive??[])||JSON.stringify(toolOrder)!==JSON.stringify(old.toolOrder??null);
       const avatarBytes=avatarSize(me.avatar_config);
-      const data=JSON.stringify({transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,vault,driveVersion:driveVersion+Number(changed)});
+      const data=JSON.stringify({transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,shortcuts,vault,supplies:old.supplies??{},lastCargo:old.lastCargo??null,driveVersion:driveVersion+Number(changed)});
       if(encoder.encode(data).length+avatarBytes>quota)return error(env.UPLOADTHING_TOKEN?'保存容量 1 MiB を超えます。':'保存容量 1 MiB を超えます。大型ファイルには UPLOADTHING_TOKEN が必要です。',413);
-      const row=await query("UPDATE users SET dome=? WHERE id=? AND avatar_version IS ? AND COALESCE(json_extract(dome,'$.driveVersion'),0)=? RETURNING *",data,me.id,me.avatar_version,driveVersion).first();
+      const row=await query("UPDATE users SET dome=? WHERE id=? AND avatar_version IS ? AND COALESCE(json_extract(dome,'$.driveVersion'),0)=? AND json_extract(dome,'$.lastCargo') IS ? RETURNING *",data,me.id,me.avatar_version,driveVersion,old.lastCargo??null).first();
       if(!row)return error('保存内容が別画面で更新されました。再読み込みしてください。',409);
       committed=true;
       await removeAssets(env,(old.vault??[]).filter(a=>!vault.some(v=>v.id===a.id)));
