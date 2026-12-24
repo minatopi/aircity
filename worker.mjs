@@ -118,7 +118,7 @@ export class Room {
             else if(op==='move')job.pose=JSON.parse(p.get('pose'));
             else if(op==='approach'){
               if(busy(p.get('dock'))||job.target)return denied();
-              job.target=p.get('dock');job.approach=now;
+              job.target=p.get('dock');job.approach=now;job.route=JSON.parse(p.get('route')||'null');
             }else if(op==='land'){
               if(!job.target||now-job.approach<3500)return denied();
               job.seats=[];job.returnAt=now;

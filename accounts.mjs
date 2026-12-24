@@ -283,12 +283,41 @@ export async function accountApi(request, env, audit = {}) {
     const response = await inboxApi(request,url,db,me,now,read);
     if (response) return response;
   }
+  if(method==='POST'&&path==='/api/facility'){
+    const {room,password,rack,pass}=await read(request,2048);
+    if(!['control','data'].includes(room))return error('部屋が不正です。');
+    const secret=env.ROOM_PASSWORD||env.ADMIN_VIEW_PASSWORD;
+    if(!secret)return error('Worker に ROOM_PASSWORD を設定してください。',503);
+    const signature=async expires=>{
+      const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
+      return hex(await crypto.subtle.sign('HMAC',key,encoder.encode(JSON.stringify([room,token,expires]))));
+    };
+    if(!pass){
+      const client='facility:'+await digest(request.headers.get('CF-Connecting-IP')||me.id);
+      const window=Math.floor(now/300000);
+      const attempts=await query('INSERT INTO auth_limits VALUES(?,?,1) ON CONFLICT(client) DO UPDATE SET hits=CASE WHEN window=excluded.window THEN hits+1 ELSE 1 END, window=excluded.window RETURNING hits',client,window).first();
+      if(attempts.hits>10)return error('試行回数が多いため5分後に再試行してください。',429);
+      if(typeof password!=='string'||!equal(await digest(password),await digest(secret)))return error('パスワードが違います。',403);
+      const expires=now+600000;
+      return json({expires,proof:await signature(expires)});
+    }
+    if(room!=='data'||!Number.isSafeInteger(pass.expires)||pass.expires<=now||typeof pass.proof!=='string'||!equal(pass.proof,await signature(pass.expires)))return error('入室認証が必要です。',403);
+    const sql=[
+      "SELECT count(*) AS 登録ドーム数, coalesce(sum(json_extract(dome,'$.transparent')=1),0) AS 透明ドーム数, coalesce(sum(coalesce(json_extract(dome,'$.lights'),1)),0) AS 照明有効 FROM users",
+      "SELECT count(*) AS 配置総数, count(distinct json_extract(o.value,'$.type')) AS 道具の種類, coalesce(sum(json_extract(o.value,'$.type') LIKE 'tool:%'),0) AS OBJ配置数 FROM users u,json_each(u.dome,'$.objects') o",
+      "SELECT count(*) AS ファイル数, coalesce(sum(json_extract(f.value,'$.kind')='obj'),0) AS OBJ数, coalesce(sum(json_extract(f.value,'$.remote') IS NOT NULL),0) AS 外部保存数 FROM users u,json_each(u.dome,'$.drive') f WHERE json_extract(f.value,'$.kind')!='dir'",
+      "SELECT count(*) AS 招待総数, coalesce(sum(enabled=1 AND starts<=? AND expires>?),0) AS 有効期間内, coalesce(sum(expires<=?),0) AS 期限切れ FROM invites"
+    ];
+    if(!Number.isInteger(rack)||!sql[rack])return error('サーバーを選択してください。');
+    return json({time:now,stats:await query(sql[rack],...(rack===3?[now,now,now]:[])).first()});
+  }
   if(method==='POST'&&path==='/api/shuttle'){
-    const {room='commons',op,id,dock,pose}=await read(request,2048);
+    const {room='commons',op,id,dock,pose,route}=await read(request,4096);
     if(!/^[a-zA-Z0-9_-]{1,48}$/.test(room)||!['call','board','leave','takeoff','move','approach','land','return','status'].includes(op))return error('運航指示が無効です。');
     if(op==='move'&&(!Array.isArray(pose)||pose.length!==6||!pose.every(v=>Number.isFinite(v)&&Math.abs(v)<1e6)))return error('位置が無効です。');
     if(op==='approach'&&dock!=='central'&&!uuid.test(dock))return error('着陸先が無効です。');
-    const params=new URLSearchParams({owner:me.id,op,id,dock,pose:JSON.stringify(pose??null)});
+    if(op==='approach'&&route!==undefined&&(!Array.isArray(route)||route.length<3||route.length>8||!route.every(p=>Array.isArray(p)&&p.length===3&&p.every(n=>Number.isFinite(n)&&Math.abs(n)<1e6))))return error('進入経路が無効です。');
+    const params=new URLSearchParams({owner:me.id,op,id,dock,route:JSON.stringify(route??null),pose:JSON.stringify(pose??null)});
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch('https://internal/shuttle?'+params,{method:'POST'});
   }
 

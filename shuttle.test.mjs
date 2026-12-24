@@ -5,7 +5,7 @@ import {readdirSync,readFileSync} from 'node:fs';
 import {Room} from './worker.mjs';
 import {accountApi} from './accounts.mjs';
 
-test('two-lane shuttle dispatch, permissions, boarding, pilot control and hangar',async t=>{
+async function fixture(t){
   let now=Date.now();
   t.mock.method(Date,'now',()=>now);
   const mem=new Map();
@@ -28,8 +28,13 @@ test('two-lane shuttle dispatch, permissions, boarding, pilot control and hangar
   const request=(path,method,body,token)=>accountApi(new Request('https://local/api/'+path,{method,headers:token?{Authorization:'Bearer '+token}:{},body:JSON.stringify(body)}),env);
   const user=async name=>(await request('register','POST',{name,password:'hello123'})).json();
   const a=await user('pilot'),b=await user('friend');
-  const call=(op,id,token=a.token)=>request('shuttle','POST',{op,dock:'central',pose:[1,2,3,0,0,0],id},token);
-  mem.set('peer:test',{seen:now,runway:a.dome.id+':1'});
+  return {mem,room,db,env,request,user,a,b,advance:ms=>now+=ms,clock:()=>now};
+}
+
+test('two-lane shuttle dispatch, permissions, boarding, pilot control and hangar',async t=>{
+  const {mem,room,db,request,user,a,b,advance,clock}=await fixture(t);
+  const call=(op,id,token=a.token)=>request('shuttle','POST',{op,dock:'central',route:op==='approach'?[[140,20,120],[80,5,120],[40,1,120]]:undefined,pose:[1,2,3,0,0,0],id},token);
+  mem.set('peer:test',{seen:clock(),runway:a.dome.id+':1'});
   assert.equal((await call('call')).status,409);
   mem.clear();
   const first=await (await call('call')).json();
@@ -38,7 +43,7 @@ test('two-lane shuttle dispatch, permissions, boarding, pilot control and hangar
   const id=first.shuttle.id;
   assert.equal((await call('call')).status,409);
   assert.equal((await call('return',id)).status,409);
-  now+=41000;
+  advance(41000);
   await room.alarm();
   assert.equal((await call('return',id,b.token)).status,403);
   const c=await user('third'),d=await user('fourth'),e=await user('fifth');
@@ -47,13 +52,38 @@ test('two-lane shuttle dispatch, permissions, boarding, pilot control and hangar
   assert.equal((await call('board',id)).status,200);
   assert.equal((await call('takeoff',id,b.token)).status,403);
   assert.equal((await call('takeoff',id)).status,200);
-  now+=11000;
+  advance(11000);
   assert.equal((await call('move',id,b.token)).status,403);
   assert.equal((await call('move',id)).status,200);
   assert.equal((await call('approach',id)).status,200);
-  now+=6000;
+  const received=await (await call('status',id,b.token)).json();
+  assert.equal(received.shuttle.route.length,3);
+  assert.equal(received.shuttle.approach,clock());
+  advance(6000);
   assert.equal((await (await call('land',id)).json()).shuttle.seats.length,0);
-  now+=37000;
+  advance(37000);
   assert.equal((await (await call('status')).json()).shuttle,null);
+  db.close();
+});
+
+test('facility passwords, session isolation, rack summaries and expiry',async t=>{
+  const {db,env,request,user,a,b,advance}=await fixture(t);
+
+  const access=(body,token=a.token)=>request('facility','POST',{room:'data',...body},token);
+  assert.equal((await access({password:'wrong'})).status,503);
+  env.ROOM_PASSWORD='test-facility-only';
+  assert.equal((await access({password:'wrong'})).status,403);
+  const control=await (await access({room:'control',password:env.ROOM_PASSWORD})).json();
+  assert.equal((await access({pass:control,rack:0})).status,403);
+  const pass=await (await access({password:env.ROOM_PASSWORD})).json();
+  assert.equal((await access({pass,rack:0},b.token)).status,403);
+  assert.equal((await access({pass,rack:4})).status,400);
+  for(let rack=0;rack<4;rack++){
+    const result=await (await access({pass,rack})).json();
+    assert.equal(Object.keys(result.stats).length,3);
+    assert(Object.values(result.stats).every(Number.isFinite));
+  }
+  advance(600001);
+  assert.equal((await access({pass,rack:0})).status,403);
   db.close();
 });
