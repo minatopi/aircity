@@ -8,13 +8,32 @@ function runwayAt(animation, time) {
   const t = Math.max(0, Math.min(1, (time - animation.startAt) / runwayDuration));
   return animation.from + ((animation.open ? 1 : 0) - animation.from) * t;
 }
+async function recoveryFlights(tx,now){
+  const active=[];
+  for(const [key,plan] of await tx.list({prefix:'flight:'})){
+    if(now>plan.end+86400000){await tx.delete(key);continue}
+    if(now>=plan.start&&now<plan.end&&plan.kind==='solo')active.push(plan);
+  }
+  return active;
+}
 async function currentShuttle(tx,now){
   const job=await tx.get('shuttle');
+  if(job?.departed&&!job.returnAt){
+    const log=await tx.get('flight:'+job.owner);
+    if(log?.kind==='shuttle'&&log.id===job.id&&now>=log.start&&!job.target){
+      job.route=log.points;job.target=log.dock;job.approach=log.start;
+      job.auto=true;job.end=log.end;await tx.put('shuttle',job);
+    }
+    if(job.end&&now>=job.end){
+      job.returnAt=job.end;job.seats=[];job.updated=now;await tx.put('shuttle',job);
+    }
+  }
   if(job&&(now-job.updated>1800000||job.returnAt&&now>=job.returnAt+(job.target==='central'?3000:36000))){await tx.delete('shuttle');return null}
   return job??null;
 }
 async function runwayTimeline(tx, members, now) {
   const occupied = new Set([...members.values()].map(peer => peer.runway?.slice(0,-2)).filter(Boolean));
+  for(const plan of await recoveryFlights(tx,now))occupied.add(plan.dock);
   const shuttle=await currentShuttle(tx,now);
   if(shuttle){
     if(!shuttle.departed||now<shuttle.departed+11000)occupied.add(shuttle.owner);
@@ -52,7 +71,7 @@ export class Room {
     await this.storage.transaction(async tx=>{
       const peers=await tx.list({prefix:'peer:'});
       for(const [id,peer] of peers)if(Date.now()-peer.seen>35000)await tx.delete(id);
-      await currentShuttle(tx,Date.now());
+      await currentShuttle(tx,Date.now());await recoveryFlights(tx,Date.now());
     });
   }
   async fetch(request) {
@@ -60,6 +79,7 @@ export class Room {
     const action = url.pathname.split('/').at(-1);
     const method = request.method;
     const now = Date.now();
+    const logRequest=action==='airlog'&&method==='POST'?await request.json():null;
     let signal;
     if (action === 'signal' && method === 'POST') {
       const reader = request.body?.getReader();
@@ -87,6 +107,21 @@ export class Room {
           members.delete(key);
           await tx.delete(key);
         }
+      }
+      if(logRequest){
+        const {owner,op,plan}=logRequest,key='flight:'+owner;
+        const job=await currentShuttle(tx,now);
+        const prior=await tx.get(key);
+        if(op==='resume'){
+          if(prior?.kind==='solo'||prior?.end<=now)await tx.delete(key);
+          return json({serverTime:now,plan:prior??null,shuttle:job,runways:await runwayTimeline(tx,members,now)});
+        }
+        if(op==='finish'){await tx.delete(key);return json({ok:true})}
+        if(plan.kind==='shuttle'&&(!job||job.owner!==owner||job.id!==plan.id||job.returnAt||job.target))return json({},409);
+        const start=Math.max(now+(op==='detach'?0:3500),plan.kind==='shuttle'?job.departed+10000:0);
+        const end=start+Math.round(plan.seconds*1000)+2000;
+        await tx.put(key,{owner,kind:plan.kind,id:plan.id,dock:plan.dock,lane:plan.lane,points:plan.points,start,end});
+        return json({start,end});
       }
       if(action==='shuttle'&&method==='POST'){
         const p=url.searchParams,owner=p.get('owner'),op=p.get('op');
@@ -117,12 +152,19 @@ export class Room {
             }else if(!job.departed||now<job.departed+10000)return denied();
             else if(op==='abort'){
               if(!job.target)return denied();
-              delete job.target;delete job.route;delete job.approach;
+              delete job.target;delete job.route;delete job.approach;delete job.end;delete job.auto;
+              await tx.delete('flight:'+owner);
               job.pose=JSON.parse(p.get('pose'));
-            }else if(op==='move')job.pose=JSON.parse(p.get('pose'));
+             }else if(op==='move'){
+              if(job.target)return denied();
+              job.pose=JSON.parse(p.get('pose'));
+            }
             else if(op==='approach'){
               if(busy(p.get('dock'))||job.target)return denied();
               job.target=p.get('dock');job.approach=now;job.route=JSON.parse(p.get('route')||'null');
+              await tx.delete('flight:'+owner);
+              const duration=Number(p.get('duration'));
+              if(duration>=4&&duration<=7200)job.end=now+Math.round(duration*1000)+2400;
             }else if(op==='land'){
               if(!job.target||now-job.approach<3500)return denied();
               job.seats=[];job.returnAt=now;
@@ -161,7 +203,7 @@ export class Room {
         members.set(key,next);
         return json({
           peers: [...members.keys()].filter(peer => peer !== key).map(peer => peer.slice(5)), messages: member.inbox,
-          world: { serverTime: now, shuttle:await currentShuttle(tx,now), runways: await runwayTimeline(tx,members,now) }
+          world: { serverTime: now, recoveries:await recoveryFlights(tx,now), shuttle:await currentShuttle(tx,now), runways: await runwayTimeline(tx,members,now) }
         });
       }
       if (signal && 'peer:' + signal.to !== key) {

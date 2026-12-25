@@ -337,13 +337,24 @@ export async function accountApi(request, env, audit = {}) {
     }
     return json({time:now,stats,rows:rows.slice(0,12),more:rows.length>12});
   }
+  if(method==='POST'&&path==='/api/airlog'){
+    const {room='commons',op,plan}=await read(request,8192);
+    if(!/^[a-zA-Z0-9_-]{1,48}$/.test(room)||!['track','detach','resume','finish'].includes(op))return error('運航記録が不正です。');
+    if(op==='track'||op==='detach'){
+      if(!plan||!['solo','shuttle'].includes(plan.kind)||!['central','ground','public-1','public--1',me.id].includes(plan.dock)||
+        ![0,1,2].includes(plan.lane)||!Number.isFinite(plan.seconds)||plan.seconds<4||plan.seconds>7200||
+        !Array.isArray(plan.points)||plan.points.length<2||plan.points.length>10||
+        !plan.points.every(p=>Array.isArray(p)&&p.length===3&&p.every(n=>Number.isFinite(n)&&Math.abs(n)<1e6)))return error('帰投経路が不正です。');
+    }
+    return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch('https://internal/airlog',{method:'POST',body:JSON.stringify({owner:me.id,op,plan})});
+  }
   if(method==='POST'&&path==='/api/shuttle'){
-    const {room='commons',op,id,dock,pose,route}=await read(request,4096);
+    const {room='commons',op,id,dock,pose,route,duration}=await read(request,4096);
     if(!/^[a-zA-Z0-9_-]{1,48}$/.test(room)||!['call','board','leave','takeoff','move','abort','approach','land','return','status'].includes(op))return error('運航指示が無効です。');
     if(['move','abort'].includes(op)&&(!Array.isArray(pose)||pose.length!==6||!pose.every(v=>Number.isFinite(v)&&Math.abs(v)<1e6)))return error('位置が無効です。');
-    if(op==='approach'&&dock!=='central'&&!uuid.test(dock))return error('着陸先が無効です。');
+    if(op==='approach'&&!['central','ground','public-1','public--1'].includes(dock)&&!uuid.test(dock))return error('着陸先が無効です。');
     if(op==='approach'&&route!==undefined&&(!Array.isArray(route)||route.length<3||route.length>8||!route.every(p=>Array.isArray(p)&&p.length===3&&p.every(n=>Number.isFinite(n)&&Math.abs(n)<1e6))))return error('進入経路が無効です。');
-    const params=new URLSearchParams({owner:me.id,op,id,dock,route:JSON.stringify(route??null),pose:JSON.stringify(pose??null)});
+    const params=new URLSearchParams({owner:me.id,op,id,dock,duration,route:JSON.stringify(route??null),pose:JSON.stringify(pose??null)});
     return env.ROOMS.get(env.ROOMS.idFromName(room)).fetch('https://internal/shuttle?'+params,{method:'POST'});
   }
 
@@ -457,7 +468,7 @@ export async function accountApi(request, env, audit = {}) {
   }
   if (method==='POST' && path==='/api/history') {
     const {id,kind,from=null,to=null,lane=null}=await read(request,2048);
-    const place=value=>value===null || ['central','public--1','public-1'].includes(value) ||
+    const place=value=>value===null || ['ground','central','public--1','public-1'].includes(value) ||
       (typeof value==='string' && uuid.test(value));
     if (typeof id!=='string' || !uuid.test(id) || !['takeoff','landing','dome'].includes(kind) ||
         !place(from) || !place(to) ||
@@ -465,7 +476,7 @@ export async function accountApi(request, env, audit = {}) {
         (kind==='landing' && (from!==null || !to)) ||
         (kind==='dome' && (!from || !to || from===to || lane!==null)) ||
         (kind!=='dome' && ![1,2].includes(lane))) return error('移動履歴の内容を確認してください。');
-    const names=new Map([['central','中央広場'],['public--1','ルーメン庭園'],['public-1','プリズム展望台']]);
+    const names=new Map([['ground','地上空港'],['central','中央広場'],['public--1','ルーメン庭園'],['public-1','プリズム展望台']]);
     for (const target of new Set([from,to].filter(Boolean))) {
       if (names.has(target)) continue;
       const row=await query('SELECT name,dome FROM users WHERE id=?',target).first();
