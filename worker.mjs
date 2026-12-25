@@ -115,7 +115,11 @@ export class Room {
               if(job.departed||job.seats.length||busy('central'))return denied();
               job.returnAt=now;job.departed=now;
             }else if(!job.departed||now<job.departed+10000)return denied();
-            else if(op==='move')job.pose=JSON.parse(p.get('pose'));
+            else if(op==='abort'){
+              if(!job.target)return denied();
+              delete job.target;delete job.route;delete job.approach;
+              job.pose=JSON.parse(p.get('pose'));
+            }else if(op==='move')job.pose=JSON.parse(p.get('pose'));
             else if(op==='approach'){
               if(busy(p.get('dock'))||job.target)return denied();
               job.target=p.get('dock');job.approach=now;job.route=JSON.parse(p.get('route')||'null');

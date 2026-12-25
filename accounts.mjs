@@ -284,7 +284,7 @@ export async function accountApi(request, env, audit = {}) {
     if (response) return response;
   }
   if(method==='POST'&&path==='/api/facility'){
-    const {room,password,rack,pass}=await read(request,2048);
+    const {room,password,rack,pass,page=0}=await read(request,2048);
     if(!['control','data'].includes(room))return error('部屋が不正です。');
     const secret=env.ROOM_PASSWORD||env.ADMIN_VIEW_PASSWORD;
     if(!secret)return error('Worker に ROOM_PASSWORD を設定してください。',503);
@@ -308,13 +308,37 @@ export async function accountApi(request, env, audit = {}) {
       "SELECT count(*) AS ファイル数, coalesce(sum(json_extract(f.value,'$.kind')='obj'),0) AS OBJ数, coalesce(sum(json_extract(f.value,'$.remote') IS NOT NULL),0) AS 外部保存数 FROM users u,json_each(u.dome,'$.drive') f WHERE json_extract(f.value,'$.kind')!='dir'",
       "SELECT count(*) AS 招待総数, coalesce(sum(enabled=1 AND starts<=? AND expires>?),0) AS 有効期間内, coalesce(sum(expires<=?),0) AS 期限切れ FROM invites"
     ];
-    if(!Number.isInteger(rack)||!sql[rack])return error('サーバーを選択してください。');
-    return json({time:now,stats:await query(sql[rack],...(rack===3?[now,now,now]:[])).first()});
+    if(!Number.isInteger(rack)||rack<0||rack>7||!Number.isSafeInteger(page)||page<0||page>1000000)return error('サーバーまたはページが無効です。');
+    const stats=rack<4?await query(sql[rack],...(rack===3?[now,now,now]:[])).first():{};
+    const offset=page*12;
+    const dome=JSON.parse(me.dome);
+    let rows;
+    if(rack===2){
+      rows=(dome.drive||[]).slice(page,page+2).map(({remote,provider,...file})=>file);
+      if(rows[0]&&dome.drive[page].remote)rows[0].text=await getAsset(dome,dome.drive[page].remote);
+      return json({time:now,stats,rows:rows.slice(0,1),more:rows.length>1});
+    }
+    if(rack===1)rows=(dome.objects||[]).slice(offset,offset+13);
+    else{
+      const sources=[
+        ["SELECT slot,name,json_extract(dome,'$.title') AS title,json_extract(dome,'$.accent') AS accent,json_extract(dome,'$.lights') AS lights,json_extract(dome,'$.transparent') AS transparent,json_array_length(dome,'$.objects') AS objects FROM users ORDER BY slot"],
+        null,null,
+        ['SELECT owner,recipient,starts,expires,daily_from,daily_to,enabled,can_land FROM invites WHERE owner=? OR recipient=? ORDER BY expires DESC,rowid',me.id,me.id],
+        ['SELECT actor_name,kind,origin,destination,lane,created_at FROM travel_history WHERE actor=? ORDER BY created_at DESC,id',me.id],
+        ['SELECT mode,author,peer_name,outgoing,body,created_at FROM message_history WHERE owner=? ORDER BY seq DESC',me.id],
+        ['SELECT kind,subject,created_at,seen FROM notifications WHERE owner=? ORDER BY seq DESC',me.id],
+        ["SELECT name,slot,avatar_version,json_remove(dome,'$.vault','$.drive','$.objects') AS settings FROM users WHERE id=?",me.id]
+      ];
+      const [statement,...args]=sources[rack];
+      rows=(await query(statement+' LIMIT 13 OFFSET ?',...args,offset).all()).results;
+      if(rack===7&&rows[0])rows[0].settings=JSON.parse(rows[0].settings);
+    }
+    return json({time:now,stats,rows:rows.slice(0,12),more:rows.length>12});
   }
   if(method==='POST'&&path==='/api/shuttle'){
     const {room='commons',op,id,dock,pose,route}=await read(request,4096);
-    if(!/^[a-zA-Z0-9_-]{1,48}$/.test(room)||!['call','board','leave','takeoff','move','approach','land','return','status'].includes(op))return error('運航指示が無効です。');
-    if(op==='move'&&(!Array.isArray(pose)||pose.length!==6||!pose.every(v=>Number.isFinite(v)&&Math.abs(v)<1e6)))return error('位置が無効です。');
+    if(!/^[a-zA-Z0-9_-]{1,48}$/.test(room)||!['call','board','leave','takeoff','move','abort','approach','land','return','status'].includes(op))return error('運航指示が無効です。');
+    if(['move','abort'].includes(op)&&(!Array.isArray(pose)||pose.length!==6||!pose.every(v=>Number.isFinite(v)&&Math.abs(v)<1e6)))return error('位置が無効です。');
     if(op==='approach'&&dock!=='central'&&!uuid.test(dock))return error('着陸先が無効です。');
     if(op==='approach'&&route!==undefined&&(!Array.isArray(route)||route.length<3||route.length>8||!route.every(p=>Array.isArray(p)&&p.length===3&&p.every(n=>Number.isFinite(n)&&Math.abs(n)<1e6))))return error('進入経路が無効です。');
     const params=new URLSearchParams({owner:me.id,op,id,dock,route:JSON.stringify(route??null),pose:JSON.stringify(pose??null)});

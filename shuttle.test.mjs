@@ -22,6 +22,7 @@ async function fixture(t){
   const env={DB:{
     prepare:sql=>({bind:(...args)=>({
       first:async()=>db.prepare(sql).get(...args),
+      all:async()=>({results:db.prepare(sql).all(...args)}),
       run:async()=>sql.startsWith('SELECT')?{results:db.prepare(sql).all(...args)}:{meta:db.prepare(sql).run(...args)}
     })}),batch:async list=>Promise.all(list.map(q=>q.run()))
   },ROOMS:{idFromName:n=>n,get:()=>({fetch:(url,init)=>room.fetch(new Request(url,init))})}};
@@ -59,6 +60,10 @@ test('two-lane shuttle dispatch, permissions, boarding, pilot control and hangar
   const received=await (await call('status',id,b.token)).json();
   assert.equal(received.shuttle.route.length,3);
   assert.equal(received.shuttle.approach,clock());
+  assert.equal((await call('abort',id,b.token)).status,403);
+  const cancelled=await (await call('abort',id)).json();
+  assert.equal(cancelled.shuttle.target,undefined);
+  assert.equal((await call('approach',id)).status,200);
   advance(6000);
   assert.equal((await (await call('land',id)).json()).shuttle.seats.length,0);
   advance(37000);
@@ -77,12 +82,19 @@ test('facility passwords, session isolation, rack summaries and expiry',async t=
   assert.equal((await access({pass:control,rack:0})).status,403);
   const pass=await (await access({password:env.ROOM_PASSWORD})).json();
   assert.equal((await access({pass,rack:0},b.token)).status,403);
-  assert.equal((await access({pass,rack:4})).status,400);
-  for(let rack=0;rack<4;rack++){
+  assert.equal((await access({pass,rack:8})).status,400);
+  for(let rack=0;rack<8;rack++){
     const result=await (await access({pass,rack})).json();
-    assert.equal(Object.keys(result.stats).length,3);
+    assert.equal(Object.keys(result.stats).length,rack<4?3:0);
+    assert(Array.isArray(result.rows));
     assert(Object.values(result.stats).every(Number.isFinite));
   }
+  const files=[{path:'/first.txt',kind:'text',text:'line one\nline two'},{path:'/second.txt',kind:'text',text:'second'}];
+  db.prepare('UPDATE users SET dome=? WHERE id=?').run(JSON.stringify({drive:files,objects:[]}),a.dome.id);
+  assert.equal((await (await access({pass,rack:2})).json()).rows[0].text,files[0].text);
+  assert.equal((await (await access({pass,rack:2,page:1})).json()).rows[0].text,'second');
+  const otherPass=await (await access({password:env.ROOM_PASSWORD},b.token)).json();
+  assert.deepEqual((await (await access({pass:otherPass,rack:2},b.token)).json()).rows,[]);
   advance(600001);
   assert.equal((await access({pass,rack:0})).status,403);
   db.close();
