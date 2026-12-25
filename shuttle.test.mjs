@@ -99,3 +99,23 @@ test('facility passwords, session isolation, rack summaries and expiry',async t=
   assert.equal((await access({pass,rack:0})).status,403);
   db.close();
 });
+
+test('personal database uses the login password, binds access to one session and filters the directory',async t=>{
+  const {db,request,a,b,advance}=await fixture(t);
+  const access=(body,token=a.token)=>request('facility','POST',{room:'personal',...body},token);
+  assert.equal((await access({password:'incorrect'})).status,403);
+  const pass=await (await access({password:'hello123'})).json();
+  assert.ok(pass.proof);
+  assert.equal((await access({pass,rack:0},b.token)).status,403);
+  const directory=await (await access({pass,rack:0})).json();
+  assert.deepEqual(directory.rows.map(row=>row.name),['pilot']);
+  assert.deepEqual(directory.stats,{});
+  for(let rack=1;rack<8;rack++){
+    const response=await access({pass,rack});
+    assert.equal(response.status,200);
+    assert(!/password_hash|hello123/.test(await response.text()));
+  }
+  advance(600001);
+  assert.equal((await access({pass,rack:1})).status,403);
+  db.close();
+});

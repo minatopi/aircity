@@ -285,23 +285,24 @@ export async function accountApi(request, env, audit = {}) {
   }
   if(method==='POST'&&path==='/api/facility'){
     const {room,password,rack,pass,page=0}=await read(request,2048);
-    if(!['control','data'].includes(room))return error('部屋が不正です。');
-    const secret=env.ROOM_PASSWORD||env.ADMIN_VIEW_PASSWORD;
+    const personal=room==='personal';
+    if(!personal&&!['control','data'].includes(room))return error('部屋が不正です。');
+    const secret=personal?me.password_hash:(env.ROOM_PASSWORD||env.ADMIN_VIEW_PASSWORD);
     if(!secret)return error('Worker に ROOM_PASSWORD を設定してください。',503);
     const signature=async expires=>{
       const key=await crypto.subtle.importKey('raw',encoder.encode(secret),{name:'HMAC',hash:'SHA-256'},false,['sign']);
       return hex(await crypto.subtle.sign('HMAC',key,encoder.encode(JSON.stringify([room,token,expires]))));
     };
     if(!pass){
-      const client='facility:'+await digest(request.headers.get('CF-Connecting-IP')||me.id);
+      const client=personal?'personal-room:'+me.id:'facility:'+await digest(request.headers.get('CF-Connecting-IP')||me.id);
       const window=Math.floor(now/300000);
       const attempts=await query('INSERT INTO auth_limits VALUES(?,?,1) ON CONFLICT(client) DO UPDATE SET hits=CASE WHEN window=excluded.window THEN hits+1 ELSE 1 END, window=excluded.window RETURNING hits',client,window).first();
       if(attempts.hits>10)return error('試行回数が多いため5分後に再試行してください。',429);
-      if(typeof password!=='string'||!equal(await digest(password),await digest(secret)))return error('パスワードが違います。',403);
+      if(typeof password!=='string'||!(personal?equal(await passwordHash(password,me.salt),me.password_hash):equal(await digest(password),await digest(secret))))return error('パスワードが違います。',403);
       const expires=now+600000;
       return json({expires,proof:await signature(expires)});
     }
-    if(room!=='data'||!Number.isSafeInteger(pass.expires)||pass.expires<=now||typeof pass.proof!=='string'||!equal(pass.proof,await signature(pass.expires)))return error('入室認証が必要です。',403);
+    if((!personal&&room!=='data')||!Number.isSafeInteger(pass.expires)||pass.expires<=now||typeof pass.proof!=='string'||!equal(pass.proof,await signature(pass.expires)))return error('入室認証が必要です。',403);
     const sql=[
       "SELECT count(*) AS 登録ドーム数, coalesce(sum(json_extract(dome,'$.transparent')=1),0) AS 透明ドーム数, coalesce(sum(coalesce(json_extract(dome,'$.lights'),1)),0) AS 照明有効 FROM users",
       "SELECT count(*) AS 配置総数, count(distinct json_extract(o.value,'$.type')) AS 道具の種類, coalesce(sum(json_extract(o.value,'$.type') LIKE 'tool:%'),0) AS OBJ配置数 FROM users u,json_each(u.dome,'$.objects') o",
@@ -309,7 +310,7 @@ export async function accountApi(request, env, audit = {}) {
       "SELECT count(*) AS 招待総数, coalesce(sum(enabled=1 AND starts<=? AND expires>?),0) AS 有効期間内, coalesce(sum(expires<=?),0) AS 期限切れ FROM invites"
     ];
     if(!Number.isInteger(rack)||rack<0||rack>7||!Number.isSafeInteger(page)||page<0||page>1000000)return error('サーバーまたはページが無効です。');
-    const stats=rack<4?await query(sql[rack],...(rack===3?[now,now,now]:[])).first():{};
+    const stats=!personal&&rack<4?await query(sql[rack],...(rack===3?[now,now,now]:[])).first():{};
     const offset=page*12;
     const dome=JSON.parse(me.dome);
     let rows;
@@ -329,6 +330,7 @@ export async function accountApi(request, env, audit = {}) {
         ['SELECT kind,subject,created_at,seen FROM notifications WHERE owner=? ORDER BY seq DESC',me.id],
         ["SELECT name,slot,avatar_version,json_remove(dome,'$.vault','$.drive','$.objects') AS settings FROM users WHERE id=?",me.id]
       ];
+      if(personal)sources[0]=[sources[0][0].replace(' ORDER BY slot',' WHERE id=?'),me.id];
       const [statement,...args]=sources[rack];
       rows=(await query(statement+' LIMIT 13 OFFSET ?',...args,offset).all()).results;
       if(rack===7&&rows[0])rows[0].settings=JSON.parse(rows[0].settings);
