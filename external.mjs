@@ -31,11 +31,18 @@ export async function removeAssets(env,assets){
   }catch{console.warn('UploadThing cleanup failed')}
 }
 
-export async function getAsset(dome,id,geometryOnly=false){
+export async function getAsset(dome,id,geometryOnly=false,env){
   const info=dome.vault?.find(a=>a.id===id);
   if(!info)return null;
-  const res=await fetch(info.url,{redirect:'error',signal:AbortSignal.timeout(20000)});
-  if(!res.ok)throw storageError((info.provider==='imgbb'?'ImgBB':'UploadThing')+' から読み込めません。',502);
+  const download=url=>fetch(url,{redirect:'error',signal:AbortSignal.timeout(20000)});
+  let res;
+  try{res=await download(info.url)}catch{}
+  if(!res?.ok&&info.key&&env?.UPLOADTHING_TOKEN&&info.provider!=='imgbb'){
+    // Private files and expired links need a fresh owner-authorized URL.
+    const {ufsUrl}=await client(env).generateSignedURL(info.key);
+    res=await download(ufsUrl);
+  }
+  if(!res?.ok)throw storageError((info.provider==='imgbb'?'ImgBB':'UploadThing')+' から読み込めません。',502);
   if(info.provider==='imgbb'){
     if(geometryOnly)return null;
     return toBase64(await res.arrayBuffer());

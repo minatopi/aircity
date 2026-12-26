@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import {DatabaseSync} from 'node:sqlite';
 import {readdirSync,readFileSync} from 'node:fs';
 import {Room} from './worker.mjs';
-import {accountApi} from './accounts.mjs';
+import {accountApi,validObjects} from './accounts.mjs';
 
 async function fixture(t){
   let now=Date.now();
@@ -150,4 +150,15 @@ test('lost pilots return to an airport, rejoin in flight or finish while the roo
   advance(37000);
   assert.equal((await (await command('status')).json()).shuttle,null);
   db.close();
+});
+
+test('basement objects stay inside the furnishing area and clear the stairs',()=>{
+  const place=(x,y,z)=>validObjects([{type:'block',x,y,z,angle:0}]);
+  assert(place(-10,-4,16));
+  assert(place(3,-2,21));
+  assert(!place(9,-4,20));
+  assert(!place(0,-5,14));
+  assert(!place(0,-1,14));
+  assert(!place(0,-3,9));
+  assert(place(0,0,0));
 });

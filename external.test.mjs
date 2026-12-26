@@ -63,3 +63,24 @@ test('ImgBB takes precedence for small and large images and restores binary data
   assert.deepEqual(await storeAssets(env,{vault},files,[]),vault);
   assert.equal(images.size,2);
 });
+
+test('private UploadThing content can be reopened after a direct link expires',async t=>{
+  const env={UPLOADTHING_TOKEN:Buffer.from(JSON.stringify({apiKey:'sk_testonly',appId:'fixture',regions:['sea1']})).toString('base64')};
+  const text='data'.repeat(500),files=[{kind:'text',text}];
+  let data;
+  const vault=await storeAssets(env,{},files,[],async file=>{
+    data=await file.arrayBuffer();
+    return {data:{key:'test-key',ufsUrl:'https://example.invalid/expired'}};
+  });
+  let requests=0;
+  t.mock.method(globalThis,'fetch',async url=>{
+    requests++;
+    if(requests===1)return new Response(null,{status:403});
+    const link=new URL(url);
+    assert(link.pathname.endsWith('/test-key'));
+    assert(link.searchParams.has('signature'));
+    return new Response(data);
+  });
+  assert.equal(await getAsset({vault},files[0].remote,false,env),text);
+  assert.equal(requests,2);
+});

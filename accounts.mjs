@@ -30,7 +30,7 @@ export function validObjects(items,drive=[]) {
   const tools=new Set(drive.filter(f=>f.kind==='obj'&&f.toolId).map(f=>'tool:'+f.toolId));
   return Array.isArray(items) && items.length <= 240 && items.every(item =>
     item && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
-    Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && item.y >= 0 && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
+    Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && (item.y >= 0 || item.y>=-4 && item.y<=-2 && item.x>=-12 && item.x<=3 && item.z>=10 && item.z<=21) && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 
 export async function read(request, max = 8_200_000) {
@@ -206,7 +206,7 @@ export async function accountApi(request, env, audit = {}) {
   }
   if (method === 'GET' && path === '/api/me') return json(me ? profile(me) : null);
   if(me&&path==='/api/asset'&&method==='GET'){
-    const text=await getAsset(JSON.parse(me.dome),url.searchParams.get('id'));
+    const text=await getAsset(JSON.parse(me.dome),url.searchParams.get('id'),false,env);
     return text===null?error('ファイルがありません。',404):json({text});
   }
   if(me&&['/api/invite','/api/invitations','/api/visit'].includes(path))await ensureInvites(db);
@@ -226,7 +226,7 @@ export async function accountApi(request, env, audit = {}) {
       const asset=url.searchParams.get('asset');
       if(asset){
         if(!visible.some(f=>f.remote===asset))return error('参照できません。',403);
-        return json({text:await getAsset(d,asset,true)});
+        return json({text:await getAsset(d,asset,true,env)});
       }
       d.sharedTools=visible.map(f=>({
         toolId:f.toolId,scale:f.scale,
@@ -316,7 +316,7 @@ export async function accountApi(request, env, audit = {}) {
     let rows;
     if(rack===2){
       rows=(dome.drive||[]).slice(page,page+2).map(({remote,provider,...file})=>file);
-      if(rows[0]&&dome.drive[page].remote)rows[0].text=await getAsset(dome,dome.drive[page].remote);
+      if(rows[0]&&dome.drive[page].remote)rows[0].text=await getAsset(dome,dome.drive[page].remote,false,env);
       return json({time:now,stats,rows:rows.slice(0,1),more:rows.length>1});
     }
     if(rack===1)rows=(dome.objects||[]).slice(offset,offset+13);
