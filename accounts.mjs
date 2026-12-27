@@ -500,8 +500,8 @@ export async function accountApi(request, env, audit = {}) {
     return json({ invites: rows.results });
   }
   if (path === '/api/invite' && method === 'GET') {
-    const data = await query('SELECT token,starts,expires,enabled,can_land,daily_from,daily_to FROM invites WHERE owner=? ORDER BY expires DESC LIMIT 100', me.id).all();
-    return json({ invites: data.results });
+    const data = await query('SELECT token,starts,expires,enabled,can_land,daily_from,daily_to,count(*) OVER() AS total FROM invites WHERE owner=? ORDER BY expires DESC LIMIT 100', me.id).all();
+    return json({ invites: data.results,total:data.results[0]?.total??0 });
   }
   if (path === '/api/invite' && ['POST','PUT'].includes(method)) {
     const settings = await read(request, 4096);

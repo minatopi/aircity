@@ -73,9 +73,9 @@ export async function inboxApi(request, url, db, me, now, read) {
       return json({notifications:results});
     }
     if (method === 'PUT') {
-      const {through} = await read(request,1024);
-      if (!Number.isSafeInteger(through) || through < 1) return invalid();
-      await q('UPDATE notifications SET seen=1 WHERE owner=? AND seq<=?',me.id,through).run();
+      const {through,from=1} = await read(request,1024);
+      if (!Number.isSafeInteger(through) || through < 1 || !Number.isSafeInteger(from) || from<1 || from>through) return invalid();
+      await q('UPDATE notifications SET seen=1 WHERE owner=? AND seq BETWEEN ? AND ?',me.id,from,through).run();
       return json({});
     }
   }
