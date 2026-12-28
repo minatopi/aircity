@@ -28,7 +28,7 @@ async function ensureInvites(db){
 }
 export function validObjects(items,drive=[]) {
   const tools=new Set(drive.filter(f=>f.kind==='obj'&&f.toolId).map(f=>'tool:'+f.toolId));
-  return Array.isArray(items) && items.length <= 240 && items.every(item =>
+  return Array.isArray(items) && items.every(item =>
     item && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
     Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && (item.y >= 0 || item.y>=-4 && item.y<=-2 && item.x>=-12 && item.x<=3 && item.z>=10 && item.z<=21) && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
@@ -505,9 +505,9 @@ export async function accountApi(request, env, audit = {}) {
   }
   if (path === '/api/invite' && ['POST','PUT'].includes(method)) {
     const settings = await read(request, 4096);
-    const { starts = now, expires = now + day, enabled = true, canLand = true, dailyFrom = 0, dailyTo = 1440, recipient = null } = settings;
+    const { starts = now, expires = 253402300799000, enabled = true, canLand = true, dailyFrom = 0, dailyTo = 1440, recipient = null } = settings;
     if (!Number.isSafeInteger(starts) || !Number.isSafeInteger(expires) || starts >= expires ||
-        expires > now + 366 * day || typeof enabled !== 'boolean' || typeof canLand !== 'boolean' ||
+        expires !== 253402300799000 && expires > now + 366 * day || typeof enabled !== 'boolean' || typeof canLand !== 'boolean' ||
         !Number.isInteger(dailyFrom) || dailyFrom < 0 || dailyFrom >= 1440 ||
         !Number.isInteger(dailyTo) || dailyTo < 0 || dailyTo > 1440 || dailyFrom === dailyTo) {
       return error('招待の日時と権限を確認してください。');

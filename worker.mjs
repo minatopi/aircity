@@ -238,6 +238,7 @@ async function dispatch(request, env, url, audit) {
   try {
     return url.pathname.startsWith('/api/admin/') ? await managementApi(request,env,url,audit) : await accountApi(request, env,audit);
   } catch (error) {
+    if(error.storageStatus)return json({error:error.message},error.storageStatus);
     if (error instanceof SyntaxError || /^Missing body|^Body too large/.test(error.message)) {
       return json({ error: 'リクエストが無効です。' }, 400);
     }

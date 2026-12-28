@@ -34,23 +34,35 @@ export async function removeAssets(env,assets){
 export async function getAsset(dome,id,geometryOnly=false,env){
   const info=dome.vault?.find(a=>a.id===id);
   if(!info)return null;
-  const download=url=>fetch(url,{redirect:'error',signal:AbortSignal.timeout(20000)});
-  let res;
-  try{res=await download(info.url)}catch{}
-  if(!res?.ok&&info.key&&env?.UPLOADTHING_TOKEN&&info.provider!=='imgbb'){
-    // Private files and expired links need a fresh owner-authorized URL.
-    const {ufsUrl}=await client(env).generateSignedURL(info.key);
-    res=await download(ufsUrl);
+  const image=info.provider==='imgbb';
+  if(image&&geometryOnly)return null;
+  async function download(url){
+    const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);
+    try{
+      const res=await fetch(url,{redirect:'follow',signal:controller.signal});
+      if(!res.ok)throw storageError((image?'ImgBB':'UploadThing')+' の取得エラー HTTP '+res.status,502);
+      const data=await res.arrayBuffer();
+      if(image)return toBase64(data);
+      const key=await crypto.subtle.importKey('raw',decode(info.secret),'AES-GCM',false,['decrypt']);
+      const plain=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode(info.iv)},key,data);
+      const text=new TextDecoder().decode(plain);
+      return geometryOnly?geometry(text):text;
+    }finally{clearTimeout(timer)}
   }
-  if(!res?.ok)throw storageError((info.provider==='imgbb'?'ImgBB':'UploadThing')+' から読み込めません。',502);
-  if(info.provider==='imgbb'){
-    if(geometryOnly)return null;
-    return toBase64(await res.arrayBuffer());
+  try{return await download(info.url)}
+  catch(first){
+    if(!image&&info.key&&env?.UPLOADTHING_TOKEN){
+      try{
+        const {ufsUrl}=await client(env).generateSignedURL(info.key);
+        return await download(ufsUrl);
+      }catch(error){
+        if(error.storageStatus)throw error;
+        if(error.name==='OperationError')throw storageError('保存内容を検証できません。元ファイルを再アップロードしてください。',422);
+      }
+    }
+    if(first.storageStatus)throw first;
+    throw storageError((image?'ImgBB':'UploadThing')+' から取得できません。ファイル一覧で再度開いてください。',502);
   }
-  const key=await crypto.subtle.importKey('raw',decode(info.secret),'AES-GCM',false,['decrypt']);
-  const content=await crypto.subtle.decrypt({name:'AES-GCM',iv:decode(info.iv)},key,await res.arrayBuffer());
-  const text=new TextDecoder().decode(content);
-  return geometryOnly?geometry(text):text;
 }
 export function geometry(text){
   return text.split(/\r?\n/).filter(l=>/^\s*[vf]\s/.test(l)).map(l=>l.split('#')[0]).join('\n');

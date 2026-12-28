@@ -162,3 +162,41 @@ test('basement objects stay inside the furnishing area and clear the stairs',()=
   assert(!place(0,-3,9));
   assert(place(0,0,0));
 });
+
+test('unlimited invitations survive a day and explicit expiry is respected',async t=>{
+  const {request,a,b,advance,clock}=await fixture(t);
+  const create=async settings=>(await request('invite','POST',settings,a.token)).json();
+  const open=async entry=>(await request('visit?invite='+entry.invite,'GET',undefined,b.token)).status;
+  const forever=await create({}),short=await create({expires:clock()+3600000});
+  assert.equal(await open(short),200);
+  advance(25*3600000);
+  assert.equal(await open(forever),200);
+  assert.notEqual(await open(short),200);
+});
+
+test('dome saves and reads more than 240 placements',async t=>{
+  const {request,a}=await fixture(t);
+  const objects=Array.from({length:500},(_,i)=>({type:'block',angle:0,x:i%25-12,z:Math.floor(i/25)-10,y:0}));
+  const saved=await request('dome','PUT',{...a.dome,transparent:false,objects},a.token);
+  assert.equal(saved.status,200);
+  assert.equal((await (await request('me','GET',undefined,a.token)).json()).dome.objects.length,500);
+});
+
+test('asset endpoint follows storage redirects and restores the authenticated file',async t=>{
+  const {request,a,db}=await fixture(t);
+  const {storeAssets}=await import('./external.mjs');
+  const text='abc'.repeat(800),drive=[{path:'/note.txt',kind:'text',text}];
+  let bytes;
+  const vault=await storeAssets({UPLOADTHING_TOKEN:'mock'}, {},drive,[],async f=>{
+    bytes=await f.arrayBuffer();
+    return {data:{key:'stored',ufsUrl:'https://example.invalid/file'}};
+  });
+  db.prepare('UPDATE users SET dome=? WHERE id=?').run(JSON.stringify({drive,vault}),a.dome.id);
+  t.mock.method(globalThis,'fetch',async(url,opts)=>{
+    assert.equal(opts.redirect,'follow');
+    return new Response(bytes);
+  });
+  const result=await request('asset?id='+drive[0].remote,'GET',undefined,a.token);
+  assert.equal(result.status,200);
+  assert.equal((await result.json()).text,text);
+});
