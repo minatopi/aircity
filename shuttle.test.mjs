@@ -215,6 +215,32 @@ test('door secrets stay on server, floor and fences round-trip with the standard
   const plain=await (await save({})).json();
   assert.equal(plain.floorColor,'#eaf4ff');assert.equal(plain.floorImage,'');
   assert.deepEqual(plain.objects,objects);assert(!JSON.stringify(plain).includes(password));
-  const custom=await (await save({floorImage:'https://i.ibb.co/test/floor.jpg',floorColor:'#123456'})).json();
+  const custom=await (await save({buildVersion:plain.buildVersion,floorImage:'https://i.ibb.co/test/floor.jpg',floorColor:'#123456'})).json();
   assert.equal(custom.floorColor,'#123456');assert.equal(custom.floorImage,'https://i.ibb.co/test/floor.jpg');
+});
+
+test('invitation delivery persists and building rights require explicit permission on every save',async t=>{
+  const {request,a,b,user}=await fixture(t);
+  const {invite}=await (await request('invite','POST',{recipient:b.dome.id},a.token)).json();
+  const next=async()=> (await (await request('domes?after=0&incoming=1','GET',undefined,b.token)).json()).pendingInvites;
+  assert.equal((await next())[0].token,invite);
+  await request('invitations','PUT',{token:invite},b.token);
+  assert.equal((await next()).length,0);
+  const url='visit?invite='+invite;
+  const view=async()=> (await (await request(url,'GET',undefined,b.token)).json());
+  const objects=[{type:'stairs',x:1,y:0,z:0,angle:0,fence:2}];
+  const edit=(buildVersion,token=b.token)=>request(url,'PUT',{objects,buildVersion,drive:[],title:'unauthorized'},token);
+  assert.equal((await view()).canEdit,false);
+  assert.equal((await edit(0)).status,403);
+  const set=canEdit=>request('invite','PUT',{token:invite,canEdit},a.token);
+  assert.equal((await set(true)).status,200);
+  assert.equal((await view()).canEdit,true);
+  assert.equal((await edit(0,(await user('other')).token)).status,404);
+  assert.equal((await edit(0)).status,200);
+  assert.equal((await edit(0)).status,409);
+  const owner=(await (await request('me','GET',undefined,a.token)).json()).dome;
+  assert.deepEqual(owner.objects,objects);assert.notEqual(owner.title,'unauthorized');
+  assert.equal((await request('dome','PUT',{...a.dome,objects:[],transparent:false},a.token)).status,409);
+  await set(false);
+  assert.equal((await edit(1)).status,403);
 });
