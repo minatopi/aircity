@@ -1,7 +1,7 @@
 import { storeAssets, getAsset, removeAssets, geometry } from './external.mjs';
 import { inboxApi, notification } from './inbox.mjs';
 import { validAvatarSettings } from './validate-avatar.mjs';
-import { clientAvatar, imageUrl, storeImages } from './imgbb.mjs';
+import { clientAvatar, imageUrl, uploadDriveImage, storeImages } from './imgbb.mjs';
 const encoder = new TextEncoder();
 const uuid = /^[a-f0-9-]{36}$/;
 const json = (data, status = 200, headers = {}) => Response.json(data, {
@@ -9,7 +9,7 @@ const json = (data, status = 200, headers = {}) => Response.json(data, {
 });
 const error = (message, status = 400, code) => json({ error: message, ...(code ? { code } : {}) }, status);
 const day = 86400000;
-const objects = new Set(['orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
+const objects = new Set(['door','locked-door','orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
 
 const readyInvites=new WeakSet();
 async function ensureInvites(db){
@@ -29,7 +29,8 @@ async function ensureInvites(db){
 export function validObjects(items,drive=[]) {
   const tools=new Set(drive.filter(f=>f.kind==='obj'&&f.toolId).map(f=>'tool:'+f.toolId));
   return Array.isArray(items) && items.every(item =>
-    item && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
+    item && (item.type!=='locked-door'||uuid.test(item.lockId??'')) &&
+    (item.fence===undefined||(['block','glass'].includes(item.type)&&[0,1,2].includes(item.fence))) && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
     Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && (item.y >= 0 || item.y>=-4 && item.y<=-2 && item.x>=-12 && item.x<=3 && item.z>=10 && item.z<=21) && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 
@@ -98,7 +99,7 @@ function publicDome(row) {
   if(dome.toolOrder)dome.toolOrder=dome.toolOrder.filter(supported);
   if(dome.shortcuts)dome.shortcuts=Object.fromEntries(Object.entries(dome.shortcuts).filter(([,type])=>supported(type)));
   for(const key of Object.keys(dome)){
-    if(!['title','accent','transparent','lights','gravity','objects','drive','toolOrder','shortcuts','driveVersion','sharedTools','tools','avatarBytes'].includes(key))delete dome[key];
+    if(!['floorColor','floorImage','title','accent','transparent','lights','gravity','objects','drive','toolOrder','shortcuts','driveVersion','sharedTools','tools','avatarBytes'].includes(key))delete dome[key];
   }
   return { localBytes:encoder.encode(row.dome).length,id: row.id, name: row.name, slot: row.slot, title: '', accent: 'violet', ...dome };
 }
@@ -205,6 +206,29 @@ export async function accountApi(request, env, audit = {}) {
     return json({ token: session, ...profile(row) });
   }
   if (method === 'GET' && path === '/api/me') return json(me ? profile(me) : null);
+  if(me&&path==='/api/floor-image'&&method==='POST'){
+    if(!env.IMGBB_API_KEY?.trim())return error('床画像の保存には IMGBB_API_KEY が必要です。',503);
+    const {image}=await read(request,3000000);
+    if(typeof image!=='string'||!image.startsWith('/9j/')||!/^[A-Za-z0-9+/]+=*$/.test(image))return error('床画像の形式が無効です。');
+    try{return json({url:await uploadDriveImage(env.IMGBB_API_KEY.trim(),image)})}
+    catch{return error('床画像を保存できません。',502)}
+  }
+  if(me&&path==='/api/build-door'&&method==='POST'){
+    const {op,id,password}=await read(request,1024);
+    if(typeof password!=='string'||password.length<4||password.length>128)return error('ドア専用のパスワードを4～128文字で入力してください。');
+    const limit=await query('INSERT INTO auth_limits VALUES (?, ?, 1) ON CONFLICT(client) DO UPDATE SET hits=CASE WHEN window=excluded.window THEN hits+1 ELSE 1 END, window=excluded.window RETURNING hits',await digest('door:'+me.id),Math.floor(now/60000)).first();
+    if(limit.hits>12)return error('少し待ってから再試行してください。',429);
+    await query('CREATE TABLE IF NOT EXISTS build_doors(id TEXT PRIMARY KEY,owner TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,salt TEXT NOT NULL,secret TEXT NOT NULL)').run();
+    if(op==='create'){
+      const lockId=crypto.randomUUID(),salt=crypto.randomUUID();
+      await query('INSERT INTO build_doors VALUES(?,?,?,?)',lockId,me.id,salt,await passwordHash(password,salt)).run();
+      return json({lockId});
+    }
+    if(op!=='open'||!uuid.test(id??''))return error('ドアが無効です。');
+    const lock=await query('SELECT salt,secret FROM build_doors WHERE id=?',id).first();
+    if(!lock||!equal(await passwordHash(password,lock.salt),lock.secret))return error('パスワードが違います。',403);
+    return json({ok:true});
+  }
   if(me&&path==='/api/asset'&&method==='GET'){
     const text=await getAsset(JSON.parse(me.dome),url.searchParams.get('id'),false,env);
     return text===null?error('ファイルがありません。',404):json({text});
@@ -422,7 +446,8 @@ export async function accountApi(request, env, audit = {}) {
   }
   if (path === '/api/dome' && method === 'PUT') {
     const old=JSON.parse(me.dome);
-    const { drive=old.drive??[],driveVersion=0,toolOrder:requestedOrder=old.toolOrder??null,shortcuts:requestedKeys=old.shortcuts??{},transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, 14*quota);
+    const { floorColor=old.floorColor??'#eaf4ff',floorImage=old.floorImage??'',drive=old.drive??[],driveVersion=0,toolOrder:requestedOrder=old.toolOrder??null,shortcuts:requestedKeys=old.shortcuts??{},transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, 14*quota);
+    if(typeof floorColor!=='string'||!/^#[a-f0-9]{6}$/i.test(floorColor)||typeof floorImage!=='string'||(floorImage&&!imageUrl(floorImage)))return error('床の設定が無効です。');
     if (!Number.isFinite(gravity) || gravity < 2 || gravity > 60 || typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items,Array.isArray(drive)?drive.filter(Boolean):[]) || typeof title !== 'string' ||
         Array.from(title.trim()).length > 30 || !['violet', 'cyan', 'pink', 'mint', 'amber'].includes(accent)) return error('ドームの設定が無効です。');
 
@@ -451,7 +476,7 @@ export async function accountApi(request, env, audit = {}) {
       const vault=await storeAssets(env,old,drive,created);
       const changed=JSON.stringify(shortcuts)!==JSON.stringify(old.shortcuts??{})||JSON.stringify(drive)!==JSON.stringify(old.drive??[])||JSON.stringify(toolOrder)!==JSON.stringify(old.toolOrder??null);
       const avatarBytes=avatarSize(me.avatar_config);
-      const data=JSON.stringify({transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,shortcuts,vault,driveVersion:driveVersion+Number(changed)});
+      const data=JSON.stringify({floorColor,floorImage,transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,shortcuts,vault,driveVersion:driveVersion+Number(changed)});
       if(encoder.encode(data).length+avatarBytes>quota)return error(env.UPLOADTHING_TOKEN?'保存容量 1 MiB を超えます。':'保存容量 1 MiB を超えます。大型ファイルには UPLOADTHING_TOKEN が必要です。',413);
       const row=await query("UPDATE users SET dome=? WHERE id=? AND avatar_version IS ? AND COALESCE(json_extract(dome,'$.driveVersion'),0)=? RETURNING *",data,me.id,me.avatar_version,driveVersion).first();
 

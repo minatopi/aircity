@@ -200,3 +200,21 @@ test('asset endpoint follows storage redirects and restores the authenticated fi
   assert.equal(result.status,200);
   assert.equal((await result.json()).text,text);
 });
+
+test('door secrets stay on server, floor and fences round-trip with the standard floor unchanged',async t=>{
+  const {a,b,request}=await fixture(t);
+  const password='separate-door-code';
+  const created=await request('build-door','POST',{op:'create',password},a.token);
+  assert.equal(created.status,200);
+  const {lockId}=await created.json();
+  const open=code=>request('build-door','POST',{op:'open',id:lockId,password:code},b.token);
+  assert.equal((await open('wrong')).status,403);
+  assert.equal((await open(password)).status,200);
+  const objects=['door','locked-door','block'].map((type,x)=>({type,x,y:0,z:0,angle:0,...(x===1?{lockId}:x===2?{fence:2}:{})}));
+  const save=settings=>request('dome','PUT',{...a.dome,transparent:false,objects,...settings},a.token);
+  const plain=await (await save({})).json();
+  assert.equal(plain.floorColor,'#eaf4ff');assert.equal(plain.floorImage,'');
+  assert.deepEqual(plain.objects,objects);assert(!JSON.stringify(plain).includes(password));
+  const custom=await (await save({floorImage:'https://i.ibb.co/test/floor.jpg',floorColor:'#123456'})).json();
+  assert.equal(custom.floorColor,'#123456');assert.equal(custom.floorImage,'https://i.ibb.co/test/floor.jpg');
+});
