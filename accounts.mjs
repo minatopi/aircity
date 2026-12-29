@@ -30,7 +30,7 @@ export function validObjects(items,drive=[]) {
   const tools=new Set(drive.filter(f=>f.kind==='obj'&&f.toolId).map(f=>'tool:'+f.toolId));
   return Array.isArray(items) && items.every(item =>
     item && (item.type!=='locked-door'||uuid.test(item.lockId??'')) &&
-    (item.fence===undefined||(['block','glass','stairs'].includes(item.type)&&[0,1,2].includes(item.fence))) && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
+    (item.fence===undefined||(['block','glass','stairs'].includes(item.type)&&[0,1,2,3].includes(item.fence))) && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
     Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && (item.y >= 0 || item.y>=-4 && item.y<=-2 && item.x>=-12 && item.x<=3 && item.z>=10 && item.z<=21) && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 

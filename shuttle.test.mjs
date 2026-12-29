@@ -244,3 +244,9 @@ test('invitation delivery persists and building rights require explicit permissi
   await set(false);
   assert.equal((await edit(1)).status,403);
 });
+
+test('rail modes allow either side or both on stairs and blocks',()=>{
+  for(const type of ['stairs','glass','block']){
+    for(const fence of [0,1,2,3,4])assert.equal(validObjects([{type,fence,x:0,y:0,z:0,angle:0}]),fence!==4);
+  }
+});
