@@ -250,3 +250,20 @@ test('rail modes allow both sides, right only and corners on stairs and blocks',
     for(const fence of [0,1,2,3,4])assert.equal(validObjects([{type,fence,x:0,y:0,z:0,angle:0}]),fence!==4);
   }
 });
+
+test('rail tools keep old fence values, rotations and stacked items intact',async t=>{
+  const {a,request}=await fixture(t);
+  const toolOrder=['block','rail-both','rail-right','rail-corner'];
+  const shortcuts={5:'rail-corner'};
+  const objects=[1,2,3].flatMap((fence,x)=>[
+    {type:['block','glass','stairs'][x],x,y:0,z:0,angle:Math.PI/2,fence},
+    {type:'lamp',x,y:1,z:0,angle:0}
+  ]);
+  const result=await request('dome','PUT',{...a.dome,objects,transparent:false,toolOrder,shortcuts},a.token);
+  assert.equal(result.status,200);
+  const {dome}=await (await request('me','GET',undefined,a.token)).json();
+  assert.deepEqual(dome.objects,objects);
+  assert.deepEqual(dome.toolOrder,toolOrder);
+  assert.deepEqual(dome.shortcuts,shortcuts);
+  assert(!validObjects([{type:'rail-both',x:0,z:0,angle:0}]));
+});

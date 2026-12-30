@@ -9,6 +9,7 @@ const json = (data, status = 200, headers = {}) => Response.json(data, {
 });
 const error = (message, status = 400, code) => json({ error: message, ...(code ? { code } : {}) }, status);
 const day = 86400000;
+const railTools=new Set(['rail-both','rail-right','rail-corner']);
 const objects = new Set(['door','locked-door','orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
 
 const readyInvites=new WeakSet();
@@ -96,8 +97,9 @@ function publicDome(row) {
   delete dome.vault;
   const supported=type=>objects.has(type)||type?.startsWith('tool:');
   if(dome.objects)dome.objects=dome.objects.filter(o=>supported(o.type));
-  if(dome.toolOrder)dome.toolOrder=dome.toolOrder.filter(supported);
-  if(dome.shortcuts)dome.shortcuts=Object.fromEntries(Object.entries(dome.shortcuts).filter(([,type])=>supported(type)));
+  const selectable=type=>railTools.has(type)||supported(type);
+  if(dome.toolOrder)dome.toolOrder=dome.toolOrder.filter(selectable);
+  if(dome.shortcuts)dome.shortcuts=Object.fromEntries(Object.entries(dome.shortcuts).filter(([,type])=>selectable(type)));
   for(const key of Object.keys(dome)){
     if(!['buildVersion','floorColor','floorImage','title','accent','transparent','lights','gravity','objects','drive','toolOrder','shortcuts','driveVersion','sharedTools','tools','avatarBytes'].includes(key))delete dome[key];
   }
@@ -477,20 +479,20 @@ export async function accountApi(request, env, audit = {}) {
     if(driveVersion!==(old.driveVersion??0))return error('別画面の更新があります。再読み込みしてください。',409);
     let toolOrder=requestedOrder;
     if(Array.isArray(toolOrder)){
-      if(toolOrder.length>47||toolOrder.some(k=>typeof k!=='string'))return error('道具の並びが無効です。');
+      if(toolOrder.length>49||toolOrder.some(k=>typeof k!=='string'))return error('道具の並びが無効です。');
       const before=new Set(old.drive?.filter(f=>f.toolId).map(f=>'tool:'+f.toolId));
       const current=new Set(drive.filter(f=>f.toolId).map(f=>'tool:'+f.toolId));
-      toolOrder=toolOrder.filter(k=>objects.has(k)||current.has(k));
+      toolOrder=toolOrder.filter(k=>railTools.has(k)||objects.has(k)||current.has(k));
       for(const key of current)if(!before.has(key)&&!toolOrder.includes(key))toolOrder.push(key);
       if(!toolOrder.length)toolOrder=['block'];
     }
-    if(toolOrder!==null&&(!Array.isArray(toolOrder)||!toolOrder.length||toolOrder.length>47||new Set(toolOrder).size!==toolOrder.length||
-      toolOrder.some(k=>typeof k!=='string'||(!objects.has(k)&&!(k.startsWith('tool:')&&uuid.test(k.slice(5)))))))return error('道具の並びが無効です。');
+    if(toolOrder!==null&&(!Array.isArray(toolOrder)||!toolOrder.length||toolOrder.length>49||new Set(toolOrder).size!==toolOrder.length||
+      toolOrder.some(k=>typeof k!=='string'||(!railTools.has(k)&&!objects.has(k)&&!(k.startsWith('tool:')&&uuid.test(k.slice(5)))))))return error('道具の並びが無効です。');
     if(!requestedKeys||typeof requestedKeys!=='object'||Array.isArray(requestedKeys))return error('キー設定が無効です。');
     const shortcuts={};
     for(const [k,type] of Object.entries(requestedKeys)){
       if(!/^[1-9]$/.test(k)||typeof type!=='string')return error('キー設定が無効です。');
-      if((objects.has(type)||drive.some(f=>f.toolId&&'tool:'+f.toolId===type))&&(!toolOrder||toolOrder.includes(type)))shortcuts[k]=type;
+      if((railTools.has(type)||objects.has(type)||drive.some(f=>f.toolId&&'tool:'+f.toolId===type))&&(!toolOrder||toolOrder.includes(type)))shortcuts[k]=type;
     }
     const created=[];
     let committed=false;
