@@ -267,3 +267,23 @@ test('rail tools keep old fence values, rotations and stacked items intact',asyn
   assert.deepEqual(dome.shortcuts,shortcuts);
   assert(!validObjects([{type:'rail-both',x:0,z:0,angle:0}]));
 });
+
+test('reissuing a direct invitation keeps one token and refreshes rights after relogin',async t=>{
+  const {a,b,request,db,advance}=await fixture(t);
+  const send=async opts=>(await request('invite','POST',{recipient:b.dome.id,...opts},a.token)).json();
+  const first=await send({enabled:false});
+  const second=await send({canEdit:true});
+  assert.equal(second.invite,first.invite);assert.equal(second.updated,true);
+  assert.equal(db.prepare('SELECT count(*) n FROM invites WHERE owner=? AND recipient=?').get(a.dome.id,b.dome.id).n,1);
+  advance(3*86400000);
+  const login=await (await request('login','POST',{name:'friend',password:'hello123'})).json();
+  const list=await (await request('domes?incoming=1','GET',undefined,login.token)).json();
+  assert.equal(list.activeInvites[0].token,first.invite);
+  const data=await (await request('visit?invite='+first.invite,'GET',undefined,login.token)).json();
+  assert.equal(data.canEdit,true);
+});
+test('all previous placements remain valid and new blocks fit the dome perimeter',()=>{
+  const at=(x,y,z)=>validObjects([{type:'block',x,y,z,angle:0,fence:1}]);
+  assert(at(25,15,0));assert(at(33,0,0));assert(at(23,0,23));
+  assert(!at(34,0,0));assert(!at(33,15,0));
+});

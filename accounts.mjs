@@ -32,7 +32,7 @@ export function validObjects(items,drive=[]) {
   return Array.isArray(items) && items.every(item =>
     item && (item.type!=='locked-door'||uuid.test(item.lockId??'')) &&
     (item.fence===undefined||(['block','glass','stairs'].includes(item.type)&&[0,1,2,3].includes(item.fence))) && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
-    Math.hypot(item.x, item.z) <= 25 && (item.y === undefined || (Number.isInteger(item.y) && (item.y >= 0 || item.y>=-4 && item.y<=-2 && item.x>=-12 && item.x<=3 && item.z>=10 && item.z<=21) && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
+    (Math.hypot(item.x,item.z)<=25||Math.hypot(Math.abs(item.x)+.5,Math.abs(item.z)+.5,((item.y??0)+1)/.77)<=34) && (item.y === undefined || (Number.isInteger(item.y) && (item.y >= 0 || item.y>=-4 && item.y<=-2 && item.x>=-12 && item.x<=3 && item.z>=10 && item.z<=21) && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
 
 export async function read(request, max = 8_200_000) {
@@ -95,6 +95,10 @@ function validDrive(files){
 function publicDome(row) {
   const dome = JSON.parse(row.dome);
   delete dome.vault;
+  if(Array.isArray(dome.toolOrder)&&!dome.railLayout){
+    dome.toolOrder=dome.toolOrder.filter(k=>!railTools.has(k));
+    dome.toolOrder.splice(1,0,...railTools);
+  }
   const supported=type=>objects.has(type)||type?.startsWith('tool:');
   if(dome.objects)dome.objects=dome.objects.filter(o=>supported(o.type));
   const selectable=type=>railTools.has(type)||supported(type);
@@ -404,13 +408,15 @@ export async function accountApi(request, env, audit = {}) {
     const after = Number(url.searchParams.get('after') || 0);
     if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
     const { results } = await query("SELECT id,name,slot,json_remove(dome,'$.drive','$.vault','$.toolOrder','$.shortcuts') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after).all();
-    let pendingInvites;
+    let pendingInvites,activeInvites;
     if(!after&&url.searchParams.has('incoming')){
       await ensureInvites(db);
+      const minute=(Math.floor(now/60000)+540)%1440;
+      activeInvites=(await query('SELECT owner,token FROM invites WHERE recipient=? AND enabled=1 AND starts<=? AND expires>? AND ((daily_from<=daily_to AND ?>=daily_from AND ?<daily_to) OR (daily_from>daily_to AND (?>=daily_from OR ?<daily_to))) ORDER BY rowid DESC',me.id,now,now,minute,minute,minute,minute).all()).results;
       pendingInvites=(await query('SELECT invites.token,users.name FROM invites JOIN users ON users.id=invites.owner WHERE recipient=? AND delivered=0 AND enabled=1 AND starts<=? AND expires>? ORDER BY starts DESC LIMIT 30',me.id,now,now).all()).results;
     }
     return json({
-      pendingInvites,domes: results.slice(0, 80).map(row => {
+      activeInvites,pendingInvites,domes: results.slice(0, 80).map(row => {
         const { objects, ...dome } = publicDome(row);
         return dome.transparent ? { ...dome, visibleObjects: objects } : dome;
       }),
@@ -500,7 +506,7 @@ export async function accountApi(request, env, audit = {}) {
       const vault=await storeAssets(env,old,drive,created);
       const changed=JSON.stringify(shortcuts)!==JSON.stringify(old.shortcuts??{})||JSON.stringify(drive)!==JSON.stringify(old.drive??[])||JSON.stringify(toolOrder)!==JSON.stringify(old.toolOrder??null);
       const avatarBytes=avatarSize(me.avatar_config);
-      const data=JSON.stringify({buildVersion:buildVersion+Number(JSON.stringify(items)!==JSON.stringify(old.objects??[])),floorColor,floorImage,transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,shortcuts,vault,driveVersion:driveVersion+Number(changed)});
+      const data=JSON.stringify({railLayout:true,buildVersion:buildVersion+Number(JSON.stringify(items)!==JSON.stringify(old.objects??[])),floorColor,floorImage,transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,shortcuts,vault,driveVersion:driveVersion+Number(changed)});
       if(encoder.encode(data).length+avatarBytes>quota)return error(env.UPLOADTHING_TOKEN?'保存容量 1 MiB を超えます。':'保存容量 1 MiB を超えます。大型ファイルには UPLOADTHING_TOKEN が必要です。',413);
       const row=await query("UPDATE users SET dome=? WHERE id=? AND avatar_version IS ? AND COALESCE(json_extract(dome,'$.driveVersion'),0)=? AND COALESCE(json_extract(dome,'$.buildVersion'),0)=? RETURNING *",data,me.id,me.avatar_version,driveVersion,buildVersion).first();
 
@@ -555,7 +561,7 @@ export async function accountApi(request, env, audit = {}) {
     return json({ invites: rows.results });
   }
   if (path === '/api/invite' && method === 'GET') {
-    const data = await query('SELECT token,starts,expires,enabled,can_land,can_edit,daily_from,daily_to,count(*) OVER() AS total FROM invites WHERE owner=? ORDER BY expires DESC LIMIT 100', me.id).all();
+    const data = await query('SELECT token,recipient,starts,expires,enabled,can_land,can_edit,daily_from,daily_to,count(*) OVER() AS total FROM invites WHERE owner=? ORDER BY rowid DESC', me.id).all();
     return json({ invites: data.results,total:data.results[0]?.total??0 });
   }
   if (path === '/api/invite' && ['POST','PUT'].includes(method)) {
@@ -567,12 +573,15 @@ export async function accountApi(request, env, audit = {}) {
         !Number.isInteger(dailyTo) || dailyTo < 0 || dailyTo > 1440 || dailyFrom === dailyTo) {
       return error('招待の日時と権限を確認してください。');
     }
-    const id = method === 'POST' ? crypto.randomUUID() : settings.token;
-    if (method === 'PUT') {
+    const prior=method==='POST'&&recipient&&uuid.test(recipient)?await query('SELECT token FROM invites WHERE owner=? AND recipient=? ORDER BY rowid DESC LIMIT 1',me.id,recipient).first():null;
+    const id = prior?.token??(method === 'POST' ? crypto.randomUUID() : settings.token);
+    if (method === 'PUT'||prior) {
       if (!uuid.test(id || '')) return error('招待が見つかりません。', 404);
       const changed = await query('UPDATE invites SET starts=?,expires=?,enabled=?,can_land=?,can_edit=?,daily_from=?,daily_to=? WHERE token=? AND owner=?',
         starts, expires, +enabled, +canLand, +canEdit, dailyFrom, dailyTo, id, me.id).run();
       if (!changed.meta.changes) return error('招待が見つかりません。', 404);
+      const target=await query('SELECT recipient FROM invites WHERE token=? AND owner=?',id,me.id).first();
+      if(target?.recipient)await query('UPDATE invites SET enabled=0 WHERE owner=? AND recipient=? AND token<>?',me.id,target.recipient,id).run();
     } else {
       if (recipient !== null && (recipient === me.id || !uuid.test(recipient) ||
         !await query('SELECT id FROM users WHERE id=?',recipient).first())) return error('招待するユーザーを選んでください。');
@@ -589,7 +598,7 @@ export async function accountApi(request, env, audit = {}) {
         }
       }
     }
-    return json({ invite: id });
+    return json({ invite: id,updated:!!prior });
   }
   if (path === '/api/avatar' && method === 'DELETE') {
     await query('UPDATE users SET avatar_version=NULL, avatar_config=NULL WHERE id=?', me.id).run();
