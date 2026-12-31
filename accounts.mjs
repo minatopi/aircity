@@ -154,7 +154,9 @@ export async function accountApi(request, env, audit = {}) {
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   const now = Date.now();
   const token = await sessionHash(request);
-  const me = token ? await query('SELECT users.* FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>?', token, now).first() : null;
+  const identityOnly = ['/api/domes','/api/messages','/api/notifications','/api/airlog','/api/shuttle'].includes(path);
+  const columns = identityOnly ? 'users.id,users.name' : 'users.*';
+  const me = token ? await query('SELECT '+columns+' FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>?', token, now).first() : null;
   if (me) audit.username = me.name;
   if (me && !['/api/logout','/api/account/delete'].includes(path)) {
     const access=await accessState(db,request,me.id);

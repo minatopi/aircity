@@ -32,10 +32,10 @@ async function currentShuttle(tx,now){
   if(job&&(now-job.updated>1800000||job.returnAt&&now>=job.returnAt+(job.target==='central'?3000:36000))){await tx.delete('shuttle');return null}
   return job??null;
 }
-async function runwayTimeline(tx, members, now) {
+async function runwayTimeline(tx, members, now, snapshot) {
   const occupied = new Set([...members.values()].map(peer => peer.runway?.slice(0,-2)).filter(Boolean));
-  for(const plan of await recoveryFlights(tx,now))occupied.add(plan.dock);
-  const shuttle=await currentShuttle(tx,now);
+  for(const plan of snapshot?.recoveries??await recoveryFlights(tx,now))occupied.add(plan.dock);
+  const shuttle=snapshot?snapshot.shuttle:await currentShuttle(tx,now);
   if(shuttle){
     if(!shuttle.departed||now<shuttle.departed+11000)occupied.add(shuttle.owner);
     if(shuttle.target&&(!shuttle.returnAt||now<shuttle.returnAt+11000))occupied.add(shuttle.target);
@@ -100,7 +100,10 @@ export class Room {
       try { signal = JSON.parse(body + decoder.decode()); } catch { return json({}, 400); }
       if (!signal || typeof signal.to !== 'string') return json({}, 400);
     }
-    await this.storage.setAlarm(now + 60_000);
+    if(!this.alarmRefresh||now>=this.alarmRefresh){
+      await this.storage.setAlarm(now + 60_000);
+      this.alarmRefresh=now+15000;
+    }
     return this.storage.transaction(async tx => {
       const members = await tx.list({ prefix: 'peer:' });
       for (const [key, member] of members) {
@@ -200,11 +203,13 @@ export class Room {
         const claim = url.searchParams.get('runway') || '';
         const runway = /^[a-z0-9-]{1,38}:[01]$/.test(claim) ? claim : null;
         const next = { seen: now, inbox: [], runway,claim:runway||url.searchParams.get('claim')?.slice(0,42) };
-        await tx.put(key, next);
+        if(member.inbox.length||member.runway!==runway||member.claim!==next.claim||now-member.seen>=8000)
+          await tx.put(key, next);
+        const snapshot={recoveries:await recoveryFlights(tx,now),shuttle:await currentShuttle(tx,now)};
         members.set(key,next);
         return json({
           peers: [...members.keys()].filter(peer => peer !== key).map(peer => peer.slice(5)), messages: member.inbox,
-          world: { serverTime: now, recoveries:await recoveryFlights(tx,now), shuttle:await currentShuttle(tx,now), runways: await runwayTimeline(tx,members,now) }
+          world: { serverTime: now, ...snapshot, runways: await runwayTimeline(tx,members,now,snapshot) }
         });
       }
       if (signal && 'peer:' + signal.to !== key) {
