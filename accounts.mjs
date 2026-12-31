@@ -1,4 +1,4 @@
-import {saveRevision,listRevisions,restoreItems} from './build-history.mjs';
+import {saveRevision,listRevisions,restoreItems,historyStep} from './build-history.mjs';
 import { storeAssets, getAsset, removeAssets, geometry } from './external.mjs';
 import { inboxApi, notification } from './inbox.mjs';
 import { validAvatarSettings } from './validate-avatar.mjs';
@@ -482,16 +482,21 @@ export async function accountApi(request, env, audit = {}) {
       return json({current,...await listRevisions(db,me.id,now,cursor)});
     }
     if(method==='POST'){
-      const {target,version}=await read(request,1024);
-      if(version!==current)return error('新しい変更があります。履歴を更新してください。',409);
+      let {target,version,action}=await read(request,1024);
+      if(action!==undefined&&!['undo','redo'].includes(action))return error('操作が無効です。');
+      if(version!==current)return error('新しい変更を読み込んでから、もう一度操作してください。',409);
+      if(action){
+        target=await historyStep(db,me.id,current,action,now);
+        if(!target)return error(action==='undo'?'取り消せる変更はありません。':'復元できる変更はありません。',400);
+      }
       if(!Number.isSafeInteger(target)||target<1||target>current)return error('履歴を選択してください。');
       const items=await restoreItems(db,me.id,dome,target,now);
       if(!items)return error('履歴が期限切れか、途中の差分がありません。',410);
       if(!validObjects(items,dome.drive??[]))return error('必要な道具が見つからないため復元できません。',409);
       const data=JSON.stringify({...dome,objects:items,buildVersion:current+1});
       if(encoder.encode(data).length+avatarSize(me.avatar_config)>quota)return error('復元すると保存容量を超えます。',413);
-      const saved=await saveRevision(db,me,data,'restore',now);
-      if(!saved.meta.changes)return error('保存内容が変わりました。履歴を更新してください。',409);
+      const saved=await saveRevision(db,me,data,action??'restore',now);
+      if(!saved.meta.changes)return error('保存内容が変わりました。もう一度操作してください。',409);
       return json({objects:items,buildVersion:current+1});
     }
   }

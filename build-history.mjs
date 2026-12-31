@@ -69,3 +69,19 @@ export async function restoreItems(db,owner,dome,target,now){
   }
   return items;
 }
+
+export async function historyStep(db,owner,current,action,now){
+  await ensureHistory(db);
+  const {results}=await db.prepare('SELECT version,kind FROM build_history WHERE owner=? AND stamp>? AND version<=? ORDER BY version')
+    .bind(owner,now-windowMs,current).all();
+  const undo=[],redo=[];
+  let previous;
+  for(const {version,kind} of results){
+    if(version!==previous+1){undo.length=0;redo.length=0}
+    previous=version;
+    if(kind==='undo'){undo.pop();redo.push(version)}
+    else if(kind==='redo'){redo.pop();undo.push(version)}
+    else{undo.push(version);redo.length=0}
+  }
+  return previous===current?(action==='undo'?undo:redo).at(-1):undefined;
+}

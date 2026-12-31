@@ -315,3 +315,23 @@ test('24h inverse deltas restore guest and owner placements, including undo of r
   await purgeHistory(env.DB);
   assert.equal(db.prepare('SELECT count(*) n FROM build_history').get().n,0);
 });
+
+test('undo and redo step through saves and a new edit discards the redo branch',async t=>{
+  const {a,request,advance}=await fixture(t);
+  let version=0;
+  async function save(x){
+    const res=await request('dome','PUT',{...a.dome,transparent:false,buildVersion:version,objects:[{type:'block',x,z:0,angle:0}]},a.token);
+    assert.equal(res.status,200);version=(await res.json()).buildVersion;
+  }
+  async function step(action,x){
+    const res=await request('build-history','POST',{action,version},a.token);
+    if(x===null){assert.equal(res.status,400);return}
+    assert.equal(res.status,200);const data=await res.json();version=data.buildVersion;
+    assert.equal(data.objects[0]?.x,x);
+  }
+  await save(1);await save(2);await save(3);
+  await step('undo',2);await step('undo',1);await step('redo',2);await step('redo',3);
+  await step('redo',null);await step('undo',2);await save(4);await step('redo',null);
+  await step('undo',2);await step('undo',1);await step('undo',undefined);await step('undo',null);
+  advance(86400000);await step('redo',null);
+});
