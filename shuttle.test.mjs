@@ -287,3 +287,31 @@ test('all previous placements remain valid and new blocks fit the dome perimeter
   assert(at(25,15,0));assert(at(33,0,0));assert(at(23,0,23));
   assert(!at(34,0,0));assert(!at(33,15,0));
 });
+
+test('24h inverse deltas restore guest and owner placements, including undo of restore',async t=>{
+  const {a,b,request,advance,db,env}=await fixture(t);
+  const {purgeHistory}=await import('./build-history.mjs');
+  const history=async token=>(await request('build-history','GET',undefined,token)).json();
+  const restore=(target,version)=>request('build-history','POST',{target,version},a.token);
+  const base=Array.from({length:100},(_,i)=>({type:'block',angle:0,x:i%10,z:Math.floor(i/10),y:0}));
+  const saved=await request('dome','PUT',{...a.dome,transparent:false,objects:base},a.token);
+  assert.equal(saved.status,200);
+  const {invite}=await (await request('invite','POST',{recipient:b.dome.id,canEdit:true},a.token)).json();
+  const changed=base.slice();changed[7]={...changed[7],fence:3};changed.splice(22,1);
+  const guest=await request('visit?invite='+invite,'PUT',{objects:changed,buildVersion:1},b.token);
+  assert.equal(guest.status,200);
+  const patch=db.prepare('SELECT patch FROM build_history WHERE owner=? AND version=2').get(a.dome.id).patch;
+  assert(patch.length<300);
+  assert.deepEqual((await history(a.token)).entries.map(e=>e.kind),['guest','owner']);
+  assert.equal((await history(b.token)).entries.length,0);
+  assert.equal((await restore(2,1)).status,409);
+  assert.deepEqual((await (await restore(2,2)).json()).objects,base);
+  assert.deepEqual((await (await restore(3,3)).json()).objects,changed);
+  assert.deepEqual((await (await restore(1,4)).json()).objects,[]);
+  assert.equal((await history(a.token)).entries[0].kind,'restore');
+  advance(86400000);
+  assert.equal((await history(a.token)).entries.length,0);
+  assert.equal((await restore(5,5)).status,410);
+  await purgeHistory(env.DB);
+  assert.equal(db.prepare('SELECT count(*) n FROM build_history').get().n,0);
+});

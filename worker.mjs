@@ -1,3 +1,4 @@
+import {purgeHistory} from './build-history.mjs';
 import { auditEvents, saveAudit, managementApi } from './management.mjs';
 import { accountApi, hasSession } from './accounts.mjs';
 
@@ -254,6 +255,7 @@ async function dispatch(request, env, url, audit) {
 }
 
 export default {
+  async scheduled(event,env){await purgeHistory(env.DB)} ,
   async fetch(request, env, context) {
     const url = new URL(request.url);
     if (!/^\/(?:api|rtc)\//.test(url.pathname)) return json({}, 404);

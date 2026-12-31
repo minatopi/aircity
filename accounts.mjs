@@ -1,3 +1,4 @@
+import {saveRevision,listRevisions,restoreItems} from './build-history.mjs';
 import { storeAssets, getAsset, removeAssets, geometry } from './external.mjs';
 import { inboxApi, notification } from './inbox.mjs';
 import { validAvatarSettings } from './validate-avatar.mjs';
@@ -261,7 +262,7 @@ export async function accountApi(request, env, audit = {}) {
         d.objects=items;d.buildVersion=buildVersion+1;
         const data=JSON.stringify(d);
         if(encoder.encode(data).length+avatarSize(row.avatar_config)>quota)return error('ドームの保存容量を超えています。',413);
-        const saved=await query('UPDATE users SET dome=? WHERE id=? AND dome=? AND avatar_version IS ? AND EXISTS (SELECT 1 FROM invites WHERE token=? AND owner=? AND enabled=1 AND can_edit=1 AND starts<=? AND expires>? AND daily_from=? AND daily_to=? AND (recipient IS NULL OR recipient=?))',data,row.id,row.dome,row.avatar_version,invite,row.id,now,now,row.daily_from,row.daily_to,me.id).run();
+        const saved=await saveRevision(db,row,data,'guest',now,' AND EXISTS (SELECT 1 FROM invites WHERE token=? AND owner=? AND enabled=1 AND can_edit=1 AND starts<=? AND expires>? AND daily_from=? AND daily_to=? AND (recipient IS NULL OR recipient=?))',[invite,row.id,now,now,row.daily_from,row.daily_to,me.id]);
         if(!saved.meta.changes)return error('保存前に権限または配置が変更されました。',409);
         return json({buildVersion:d.buildVersion});
       }
@@ -473,6 +474,27 @@ export async function accountApi(request, env, audit = {}) {
       }
     }
   }
+  if(path==='/api/build-history'){
+    const dome=JSON.parse(me.dome),current=dome.buildVersion??0;
+    if(method==='GET'){
+      const cursor=Number(url.searchParams.get('before')||Number.MAX_SAFE_INTEGER);
+      if(!Number.isSafeInteger(cursor)||cursor<1)return error('履歴の指定が無効です。');
+      return json({current,...await listRevisions(db,me.id,now,cursor)});
+    }
+    if(method==='POST'){
+      const {target,version}=await read(request,1024);
+      if(version!==current)return error('新しい変更があります。履歴を更新してください。',409);
+      if(!Number.isSafeInteger(target)||target<1||target>current)return error('履歴を選択してください。');
+      const items=await restoreItems(db,me.id,dome,target,now);
+      if(!items)return error('履歴が期限切れか、途中の差分がありません。',410);
+      if(!validObjects(items,dome.drive??[]))return error('必要な道具が見つからないため復元できません。',409);
+      const data=JSON.stringify({...dome,objects:items,buildVersion:current+1});
+      if(encoder.encode(data).length+avatarSize(me.avatar_config)>quota)return error('復元すると保存容量を超えます。',413);
+      const saved=await saveRevision(db,me,data,'restore',now);
+      if(!saved.meta.changes)return error('保存内容が変わりました。履歴を更新してください。',409);
+      return json({objects:items,buildVersion:current+1});
+    }
+  }
   if (path === '/api/dome' && method === 'PUT') {
     const old=JSON.parse(me.dome);
     const { buildVersion=0,floorColor=old.floorColor??'#eaf4ff',floorImage=old.floorImage??'',drive=old.drive??[],driveVersion=0,toolOrder:requestedOrder=old.toolOrder??null,shortcuts:requestedKeys=old.shortcuts??{},transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, 14*quota);
@@ -508,7 +530,8 @@ export async function accountApi(request, env, audit = {}) {
       const avatarBytes=avatarSize(me.avatar_config);
       const data=JSON.stringify({railLayout:true,buildVersion:buildVersion+Number(JSON.stringify(items)!==JSON.stringify(old.objects??[])),floorColor,floorImage,transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,shortcuts,vault,driveVersion:driveVersion+Number(changed)});
       if(encoder.encode(data).length+avatarBytes>quota)return error(env.UPLOADTHING_TOKEN?'保存容量 1 MiB を超えます。':'保存容量 1 MiB を超えます。大型ファイルには UPLOADTHING_TOKEN が必要です。',413);
-      const row=await query("UPDATE users SET dome=? WHERE id=? AND avatar_version IS ? AND COALESCE(json_extract(dome,'$.driveVersion'),0)=? AND COALESCE(json_extract(dome,'$.buildVersion'),0)=? RETURNING *",data,me.id,me.avatar_version,driveVersion,buildVersion).first();
+      const saved=await saveRevision(db,me,data,'owner',now);
+      const row=saved.meta.changes?{...me,dome:data}:null;
 
 
       if(!row)return error('保存内容が別画面で更新されました。再読み込みしてください。',409);
