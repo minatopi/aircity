@@ -352,3 +352,23 @@ test('RTC delivers batched ICE candidates in order and clears the inbox',async t
   assert.deepEqual((await call('poll',to)).messages,candidates.map(candidate=>({from,candidate})));
   assert.deepEqual((await call('poll',to)).messages,[]);
 });
+
+test('conditional directory sync shares only public data and expires',async t=>{
+  const {a,b,request,advance,db}=await fixture(t);
+  const sync=async(user,hash='')=>(await request('domes?sync=1&incoming=1&cache=1&have='+hash,'GET',undefined,user.token)).json();
+  const first=await sync(a);
+  assert.match(first.hash,/^[a-f0-9]{64}$/);
+  assert.ok(first.domes.length);
+  await request('messages','POST',{id:crypto.randomUUID(),mode:'group',body:'private history',outgoing:true},a.token);
+  const mine=await sync(a,first.hash);
+  assert.equal(mine.messages[0].body,'private history');
+  const other=await sync(b,first.hash);
+  assert.equal(other.domes,undefined);
+  assert.deepEqual(other.messages,[]);
+  assert.deepEqual(other.notifications,[]);
+  db.prepare("UPDATE users SET dome=json_set(dome,'$.title','new title') WHERE name='pilot'").run();
+  advance(13000);
+  const changed=await sync(b,first.hash);
+  assert.notEqual(changed.hash,first.hash);
+  assert.ok(changed.domes.some(d=>d.title==='new title'));
+});

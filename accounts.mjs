@@ -13,6 +13,8 @@ const day = 86400000;
 const railTools=new Set(['rail-both','rail-right','rail-corner']);
 const objects = new Set(['door','locked-door','orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
 
+// Only the public first page is reusable. Never cache account-specific rows.
+const directoryCache=new WeakMap();
 const readyInvites=new WeakSet();
 async function ensureInvites(db){
   if(readyInvites.has(db))return;
@@ -412,23 +414,42 @@ export async function accountApi(request, env, audit = {}) {
     if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
     const directory = query("SELECT id,name,slot,json_remove(dome,'$.drive','$.vault','$.toolOrder','$.shortcuts') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after);
     const sync = !after && url.searchParams.has("sync");
-    const [{results},history,notices] = sync
-      ? await db.batch([directory,query(messagesSql,me.id),query(notificationsSql,me.id)])
-      : [await directory.all()];
-    let pendingInvites,activeInvites;
-    if(!after&&url.searchParams.has('incoming')){
+    const shared = sync && url.searchParams.has('cache');
+    const cached = shared && directoryCache.get(db);
+    const hit = cached && cached.until > now;
+    const incoming = !after && url.searchParams.has('incoming');
+    const queries = hit ? [] : [directory];
+    if(sync) queries.push(query(messagesSql,me.id),query(notificationsSql,me.id));
+    if(incoming){
       await ensureInvites(db);
       const minute=(Math.floor(now/60000)+540)%1440;
-      activeInvites=(await query('SELECT owner,token FROM invites WHERE recipient=? AND enabled=1 AND starts<=? AND expires>? AND ((daily_from<=daily_to AND ?>=daily_from AND ?<daily_to) OR (daily_from>daily_to AND (?>=daily_from OR ?<daily_to))) ORDER BY rowid DESC',me.id,now,now,minute,minute,minute,minute).all()).results;
-      pendingInvites=(await query('SELECT invites.token,users.name FROM invites JOIN users ON users.id=invites.owner WHERE recipient=? AND delivered=0 AND enabled=1 AND starts<=? AND expires>? ORDER BY starts DESC LIMIT 30',me.id,now,now).all()).results;
+      queries.push(
+        query('SELECT owner,token FROM invites WHERE recipient=? AND enabled=1 AND starts<=? AND expires>? AND ((daily_from<=daily_to AND ?>=daily_from AND ?<daily_to) OR (daily_from>daily_to AND (?>=daily_from OR ?<daily_to))) ORDER BY rowid DESC',me.id,now,now,minute,minute,minute,minute),
+        query('SELECT invites.token,users.name FROM invites JOIN users ON users.id=invites.owner WHERE recipient=? AND delivered=0 AND enabled=1 AND starts<=? AND expires>? ORDER BY starts DESC LIMIT 30',me.id,now,now)
+      );
     }
-    return json({
-      messages:history?.results.reverse(),notifications:notices?.results,
-      activeInvites,pendingInvites,domes: results.slice(0, 80).map(row => {
+    const rows=queries.length===1 ? [await directory.all()] : await db.batch(queries);
+    let page=hit ? cached.page : undefined;
+    if(!page){
+      const {results}=rows.shift();
+      const domes=results.slice(0, 80).map(row => {
         const { objects, ...dome } = publicDome(row);
         return dome.transparent ? { ...dome, visibleObjects: objects } : dome;
-      }),
-      next: results.length > 80 ? results[79].slot : null
+      });
+      const next=results.length>80 ? results[79].slot : null;
+      page={domes,next};
+      if(shared && next===null){
+        const text=JSON.stringify(domes);
+        page.hash=await digest(text);
+        if(text.length<=1000000)directoryCache.set(db,{page,until:now+12000});
+      }
+    }
+    const history=sync && rows.shift(), notices=sync && rows.shift();
+    const known=page.hash && url.searchParams.getAll('have').includes(page.hash);
+    return json({
+      ...page,domes:known?undefined:page.domes,
+      messages:history?.results?.reverse(),notifications:notices?.results,
+      activeInvites:rows[0]?.results,pendingInvites:rows[1]?.results
     });
   }
   if (path === '/api/account/delete' && method === 'POST') {
