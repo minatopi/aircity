@@ -1,3 +1,4 @@
+import {decodeDome} from './block-storage.mjs';
 ﻿// A revision stores only the old values and indexes needed to undo one save.
 // A run [start,count] copies unchanged objects from the newer revision.
 const ready=new WeakSet();
@@ -35,7 +36,7 @@ export function undoPatch(items,patch){
   return result;
 }
 export async function saveRevision(db,row,data,kind,now,guard='',args=[]){
-  const old=JSON.parse(row.dome),next=JSON.parse(data);
+  const old=decodeDome(row.dome),next=decodeDome(data);
   const where=' WHERE id=? AND dome=? AND avatar_version IS ?'+guard;
   const params=[row.id,row.dome,row.avatar_version,...args];
   const update=db.prepare('UPDATE users SET dome=?'+where).bind(data,...params);

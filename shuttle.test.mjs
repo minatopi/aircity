@@ -372,3 +372,36 @@ test('conditional directory sync shares only public data and expires',async t=>{
   assert.notEqual(changed.hash,first.hash);
   assert.ok(changed.domes.some(d=>d.title==='new title'));
 });
+
+test('block runs preserve ordered placement, count, permissions and lazy previews',async t=>{
+  const {a,b,request,db}=await fixture(t);
+  const {packBlocks,encodeDome,decodeDome}=await import('./block-storage.mjs');
+  const objects=[];
+  for(const axis of ['x','y','z'])for(const sign of [1,-1]){
+    for(let i=0;i<10;i++)objects.push({type:axis==='y'?'glass':'block',angle:0,x:0,y:0,z:0,fence:sign===1?1:2,[axis]:sign===1?i:9-i});
+  }
+  const runs=packBlocks(objects);
+  assert.equal(runs.length,6);
+  assert.deepEqual(decodeDome(encodeDome({objects})),{objects});
+  assert.deepEqual(decodeDome(JSON.stringify({objects})),{objects});
+  const save=await request('dome','PUT',{transparent:false,runs},a.token);
+  assert.equal(save.status,200);
+  assert.deepEqual((await save.json()).objects,objects);
+  const stored=JSON.parse(db.prepare('SELECT dome FROM users WHERE id=?').get(a.dome.id).dome);
+  assert.equal(stored.placementCount,60);
+  assert.deepEqual(stored.objects,runs);
+  const {invite}=await (await request('invite','POST',{recipient:b.dome.id,canEdit:true},a.token)).json();
+  const visit='visit?invite='+invite;
+  const preview=await (await request(visit+'&preview=1','GET',undefined,b.token)).json();
+  assert.equal(preview.deferred,true);
+  for(const key of ['drive','objects','floorImage','sharedTools','vault'])assert(!Object.hasOwn(preview,key));
+  assert.deepEqual((await (await request(visit,'GET',undefined,b.token)).json()).objects,objects);
+  const bad=await request(visit,'PUT',{buildVersion:1,runs:[['x',100000000,objects[0]]]},b.token);
+  assert.equal(bad.status,400);
+  const changed=await request('dome','PUT',{transparent:true,buildVersion:1,runs},a.token);
+  assert.equal(changed.status,200);
+  const visible=await (await request(visit+'&preview=1','GET',undefined,b.token)).json();
+  assert.deepEqual(visible.objects,objects);
+  const directory=await (await request('domes','GET',undefined,b.token)).json();
+  assert.deepEqual(directory.domes.find(d=>d.id===a.dome.id).visibleObjects,objects);
+});

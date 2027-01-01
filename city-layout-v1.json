@@ -1,0 +1,153 @@
+{
+  "version": 1,
+  "panels": [
+    {
+      "x": -10,
+      "z": 21,
+      "angle": 0.38,
+      "title": "TRANSIT DIRECTORY",
+      "lines": [
+        "N  PERSONAL DOMES",
+        "W  LUMEN GARDEN",
+        "E  PRISM OBSERVATORY"
+      ],
+      "accent": 0
+    },
+    {
+      "x": 10,
+      "z": 21,
+      "angle": -0.38,
+      "title": "CENTRAL PLAZA",
+      "lines": [
+        "ELEVATOR  /  CENTRAL TOWER  ·  F / G",
+        "NORTH GATE  /  X 0   Z −66",
+        "T  ROOM CHAT  /  E  DOME SETTINGS"
+      ],
+      "accent": 1
+    },
+    {
+      "x": -55,
+      "z": 4.6,
+      "angle": 1.5707963267948966,
+      "title": "WEST GATE",
+      "lines": [
+        "LUMEN GARDEN",
+        "WALK INTO THE CYAN PORTAL"
+      ],
+      "accent": 4
+    },
+    {
+      "x": 55,
+      "z": 4.6,
+      "angle": -1.5707963267948966,
+      "title": "EAST GATE",
+      "lines": [
+        "PRISM OBSERVATORY",
+        "WALK INTO THE PINK PORTAL"
+      ],
+      "accent": 2
+    },
+    {
+      "x": 5.4,
+      "z": -56,
+      "angle": 0,
+      "title": "NORTH GATE",
+      "lines": [
+        "PERSONAL DOMES",
+        "E  SELECT YOUR DESTINATION"
+      ],
+      "accent": 1
+    }
+  ],
+  "rings": [
+    [
+      104.4,
+      -1.5,
+      0
+    ],
+    [
+      96,
+      -9,
+      1
+    ],
+    [
+      71,
+      -18,
+      0
+    ],
+    [
+      42,
+      -25,
+      1
+    ]
+  ],
+  "tower": [
+    [
+      7,
+      19
+    ],
+    [
+      17,
+      18.1
+    ],
+    [
+      32,
+      17
+    ],
+    [
+      46,
+      15.9
+    ],
+    [
+      59,
+      14.5
+    ]
+  ],
+  "northSouth": [
+    [
+      -83,
+      -48
+    ],
+    [
+      -41,
+      41
+    ],
+    [
+      48,
+      83
+    ]
+  ],
+  "eastWest": [
+    [
+      -82,
+      -26.5
+    ],
+    [
+      -19.5,
+      19.5
+    ],
+    [
+      26.5,
+      82
+    ]
+  ],
+  "feeders": [
+    -36,
+    -17,
+    28
+  ],
+  "bands": [
+    [
+      0.2,
+      34
+    ],
+    [
+      12,
+      30.25
+    ],
+    [
+      21,
+      20.3
+    ]
+  ]
+}

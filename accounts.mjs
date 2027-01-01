@@ -1,3 +1,4 @@
+import {encodeDome,decodeDome,unpackUpload} from './block-storage.mjs';
 import {saveRevision,listRevisions,restoreItems,historyStep} from './build-history.mjs';
 import { storeAssets, getAsset, removeAssets, geometry } from './external.mjs';
 import { messagesSql, notificationsSql, inboxApi, notification } from './inbox.mjs';
@@ -96,7 +97,7 @@ function validDrive(files){
   return files.every(f=>folders.has(f.path.slice(0,f.path.lastIndexOf('/'))||'/'));
 }
 function publicDome(row) {
-  const dome = JSON.parse(row.dome);
+  const dome = decodeDome(row.dome);
   delete dome.vault;
   if(Array.isArray(dome.toolOrder)&&!dome.railLayout){
     dome.toolOrder=dome.toolOrder.filter(k=>!railTools.has(k));
@@ -156,7 +157,7 @@ export async function accountApi(request, env, audit = {}) {
   const query = (sql, ...args) => db.prepare(sql).bind(...args);
   const now = Date.now();
   const token = await sessionHash(request);
-  const identityOnly = ['/api/domes','/api/messages','/api/notifications','/api/airlog','/api/shuttle'].includes(path);
+  const identityOnly = ['/api/visit','/api/domes','/api/messages','/api/notifications','/api/airlog','/api/shuttle'].includes(path);
   const columns = identityOnly ? 'users.id,users.name' : 'users.*';
   const me = token ? await query('SELECT '+columns+' FROM sessions JOIN users ON users.id=sessions.uid WHERE token=? AND expires>?', token, now).first() : null;
   if (me) audit.username = me.name;
@@ -248,29 +249,37 @@ export async function accountApi(request, env, audit = {}) {
   const invite = url.searchParams.get('invite');
   if (['GET','PUT'].includes(method) && path === '/api/visit' && uuid.test(invite || '')) {
     if (!me) return error('ログインしてください。', 401);
-    const row = await query('SELECT users.*, invites.can_edit, invites.can_land, invites.expires, invites.daily_from, invites.daily_to FROM invites JOIN users ON owner=users.id WHERE token=? AND enabled=1 AND starts<=? AND expires>? AND (recipient IS NULL OR recipient=?)', invite, now, now, me.id).first();
+    const preview=method==='GET'&&url.searchParams.has('preview');
+    const fields=method==='GET'&&url.searchParams.has('permission')?'users.id':preview
+      ? "users.id,users.name,users.slot,CASE WHEN json_extract(users.dome,'$.transparent')=1 THEN users.dome ELSE json_remove(users.dome,'$.objects','$.placementCount','$.vault','$.drive','$.floorImage','$.toolOrder','$.shortcuts') END AS dome"
+      : 'users.*';
+    const row = await query('SELECT '+fields+', invites.can_edit, invites.can_land, invites.expires, invites.daily_from, invites.daily_to FROM invites JOIN users ON owner=users.id WHERE token=? AND enabled=1 AND starts<=? AND expires>? AND (recipient IS NULL OR recipient=?)', invite, now, now, me.id).first();
     const minute = (Math.floor(now / 60000) + 540) % 1440;
     const active = row && (row.daily_from <= row.daily_to
       ? minute >= row.daily_from && minute < row.daily_to
       : minute >= row.daily_from || minute < row.daily_to);
     if(active){
-      const d=JSON.parse(row.dome);
+      if(method==='GET'&&url.searchParams.has('permission'))return json({canLand:!!row.can_land,canEdit:!!row.can_edit});
+      if(preview&&!JSON.parse(row.dome).transparent){
+        return json({...publicDome(row),invitation:invite,canLand:!!row.can_land,canEdit:!!row.can_edit,deferred:true,transparent:false});
+      }
+      const d=decodeDome(row.dome);
       if(method==='PUT'){
         if(!row.can_edit)return error('この招待には建築の編集権限がありません。',403);
-        const {objects:items,buildVersion}=await read(request,quota+1024);
+        const {objects:items,buildVersion}=unpackUpload(await read(request,quota+1024));
         if(buildVersion!==(d.buildVersion??0))return error('他の人が建築を変更しました。最新の配置を読み直します。',409);
         const shared=new Set((d.objects??[]).map(o=>o.type));
         if(!validObjects(items,d.drive??[])||items.some(o=>Object.keys(o).some(k=>!['type','x','y','z','angle','fence','alwaysOn','lockId'].includes(k))||
           o.type.startsWith('tool:')&&!shared.has(o.type)||
           (o.type!=='locked-door'&&o.lockId!==undefined)))return error('無効な配置です。');
         d.objects=items;d.buildVersion=buildVersion+1;
-        const data=JSON.stringify(d);
+        const data=encodeDome(d);
         if(encoder.encode(data).length+avatarSize(row.avatar_config)>quota)return error('ドームの保存容量を超えています。',413);
         const saved=await saveRevision(db,row,data,'guest',now,' AND EXISTS (SELECT 1 FROM invites WHERE token=? AND owner=? AND enabled=1 AND can_edit=1 AND starts<=? AND expires>? AND daily_from=? AND daily_to=? AND (recipient IS NULL OR recipient=?))',[invite,row.id,now,now,row.daily_from,row.daily_to,me.id]);
         if(!saved.meta.changes)return error('保存前に権限または配置が変更されました。',409);
         return json({buildVersion:d.buildVersion});
       }
-      if(url.searchParams.has('permission'))return json({canLand:!!row.can_land,canEdit:!!row.can_edit});
+
       // Invitees only need the geometry used by placed tools, never the owner's files.
       const placed=new Set(d.objects?.map(o=>o.type));
       const visible=(d.drive??[]).filter(f=>f.toolId&&placed.has('tool:'+f.toolId));
@@ -356,14 +365,14 @@ export async function accountApi(request, env, audit = {}) {
     if((!personal&&room!=='data')||!Number.isSafeInteger(pass.expires)||pass.expires<=now||typeof pass.proof!=='string'||!equal(pass.proof,await signature(pass.expires)))return error('入室認証が必要です。',403);
     const sql=[
       "SELECT count(*) AS 登録ドーム数, coalesce(sum(json_extract(dome,'$.transparent')=1),0) AS 透明ドーム数, coalesce(sum(coalesce(json_extract(dome,'$.lights'),1)),0) AS 照明有効 FROM users",
-      "SELECT count(*) AS 配置総数, count(distinct json_extract(o.value,'$.type')) AS 道具の種類, coalesce(sum(json_extract(o.value,'$.type') LIKE 'tool:%'),0) AS OBJ配置数 FROM users u,json_each(u.dome,'$.objects') o",
+      "SELECT coalesce(sum(CASE WHEN o.type='array' THEN abs(json_extract(o.value,'$[1]')) ELSE 1 END),0) AS 配置総数, count(distinct coalesce(json_extract(o.value,'$.type'),json_extract(o.value,'$[2].type'))) AS 道具の種類, coalesce(sum(json_extract(o.value,'$.type') LIKE 'tool:%'),0) AS OBJ配置数 FROM users u,json_each(u.dome,'$.objects') o",
       "SELECT count(*) AS ファイル数, coalesce(sum(json_extract(f.value,'$.kind')='obj'),0) AS OBJ数, coalesce(sum(json_extract(f.value,'$.remote') IS NOT NULL),0) AS 外部保存数 FROM users u,json_each(u.dome,'$.drive') f WHERE json_extract(f.value,'$.kind')!='dir'",
       "SELECT count(*) AS 招待総数, coalesce(sum(enabled=1 AND starts<=? AND expires>?),0) AS 有効期間内, coalesce(sum(expires<=?),0) AS 期限切れ FROM invites"
     ];
     if(!Number.isInteger(rack)||rack<0||rack>7||!Number.isSafeInteger(page)||page<0||page>1000000)return error('サーバーまたはページが無効です。');
     const stats=!personal&&rack<4?await query(sql[rack],...(rack===3?[now,now,now]:[])).first():{};
     const offset=page*12;
-    const dome=JSON.parse(me.dome);
+    const dome=decodeDome(me.dome);
     let rows;
     if(rack===2){
       rows=(dome.drive||[]).slice(page,page+2).map(({remote,provider,...file})=>file);
@@ -373,13 +382,13 @@ export async function accountApi(request, env, audit = {}) {
     if(rack===1)rows=(dome.objects||[]).slice(offset,offset+13);
     else{
       const sources=[
-        ["SELECT slot,name,json_extract(dome,'$.title') AS title,json_extract(dome,'$.accent') AS accent,json_extract(dome,'$.lights') AS lights,json_extract(dome,'$.transparent') AS transparent,json_array_length(dome,'$.objects') AS objects FROM users ORDER BY slot"],
+        ["SELECT slot,name,json_extract(dome,'$.title') AS title,json_extract(dome,'$.accent') AS accent,json_extract(dome,'$.lights') AS lights,json_extract(dome,'$.transparent') AS transparent,coalesce(json_extract(dome,'$.placementCount'),json_array_length(dome,'$.objects')) AS objects FROM users ORDER BY slot"],
         null,null,
         ['SELECT owner,recipient,starts,expires,daily_from,daily_to,enabled,can_land FROM invites WHERE owner=? OR recipient=? ORDER BY expires DESC,rowid',me.id,me.id],
         ['SELECT actor_name,kind,origin,destination,lane,created_at FROM travel_history WHERE actor=? ORDER BY created_at DESC,id',me.id],
         ['SELECT mode,author,peer_name,outgoing,body,created_at FROM message_history WHERE owner=? ORDER BY seq DESC',me.id],
         ['SELECT kind,subject,created_at,seen FROM notifications WHERE owner=? ORDER BY seq DESC',me.id],
-        ["SELECT name,slot,avatar_version,json_remove(dome,'$.vault','$.drive','$.objects') AS settings FROM users WHERE id=?",me.id]
+        ["SELECT name,slot,avatar_version,json_remove(dome,'$.vault','$.drive','$.objects','$.placementCount') AS settings FROM users WHERE id=?",me.id]
       ];
       if(personal)sources[0]=[sources[0][0].replace(' ORDER BY slot',' WHERE id=?'),me.id];
       const [statement,...args]=sources[rack];
@@ -412,7 +421,7 @@ export async function accountApi(request, env, audit = {}) {
   if (method === 'GET' && path === '/api/domes') {
     const after = Number(url.searchParams.get('after') || 0);
     if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
-    const directory = query("SELECT id,name,slot,json_remove(dome,'$.drive','$.vault','$.toolOrder','$.shortcuts') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after);
+    const directory = query("SELECT id,name,slot,CASE WHEN json_extract(dome,'$.transparent')=1 THEN json_remove(dome,'$.drive','$.vault','$.toolOrder','$.shortcuts') ELSE json_remove(dome,'$.drive','$.vault','$.toolOrder','$.shortcuts','$.objects','$.placementCount','$.floorImage') END AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after);
     const sync = !after && url.searchParams.has("sync");
     const shared = sync && url.searchParams.has('cache');
     const cached = shared && directoryCache.get(db);
@@ -424,7 +433,7 @@ export async function accountApi(request, env, audit = {}) {
       await ensureInvites(db);
       const minute=(Math.floor(now/60000)+540)%1440;
       queries.push(
-        query('SELECT owner,token FROM invites WHERE recipient=? AND enabled=1 AND starts<=? AND expires>? AND ((daily_from<=daily_to AND ?>=daily_from AND ?<daily_to) OR (daily_from>daily_to AND (?>=daily_from OR ?<daily_to))) ORDER BY rowid DESC',me.id,now,now,minute,minute,minute,minute),
+        query('SELECT owner,token,can_land FROM invites WHERE recipient=? AND enabled=1 AND starts<=? AND expires>? AND ((daily_from<=daily_to AND ?>=daily_from AND ?<daily_to) OR (daily_from>daily_to AND (?>=daily_from OR ?<daily_to))) ORDER BY rowid DESC',me.id,now,now,minute,minute,minute,minute),
         query('SELECT invites.token,users.name FROM invites JOIN users ON users.id=invites.owner WHERE recipient=? AND delivered=0 AND enabled=1 AND starts<=? AND expires>? ORDER BY starts DESC LIMIT 30',me.id,now,now)
       );
     }
@@ -447,7 +456,7 @@ export async function accountApi(request, env, audit = {}) {
     const history=sync && rows.shift(), notices=sync && rows.shift();
     const known=page.hash && url.searchParams.getAll('have').includes(page.hash);
     return json({
-      ...page,domes:known?undefined:page.domes,
+      blockRuns:1,...page,domes:known?undefined:page.domes,
       messages:history?.results?.reverse(),notifications:notices?.results,
       activeInvites:rows[0]?.results,pendingInvites:rows[1]?.results
     });
@@ -503,7 +512,7 @@ export async function accountApi(request, env, audit = {}) {
     }
   }
   if(path==='/api/build-history'){
-    const dome=JSON.parse(me.dome),current=dome.buildVersion??0;
+    const dome=decodeDome(me.dome),current=dome.buildVersion??0;
     if(method==='GET'){
       const cursor=Number(url.searchParams.get('before')||Number.MAX_SAFE_INTEGER);
       if(!Number.isSafeInteger(cursor)||cursor<1)return error('履歴の指定が無効です。');
@@ -521,7 +530,7 @@ export async function accountApi(request, env, audit = {}) {
       const items=await restoreItems(db,me.id,dome,target,now);
       if(!items)return error('履歴が期限切れか、途中の差分がありません。',410);
       if(!validObjects(items,dome.drive??[]))return error('必要な道具が見つからないため復元できません。',409);
-      const data=JSON.stringify({...dome,objects:items,buildVersion:current+1});
+      const data=encodeDome({...dome,objects:items,buildVersion:current+1});
       if(encoder.encode(data).length+avatarSize(me.avatar_config)>quota)return error('復元すると保存容量を超えます。',413);
       const saved=await saveRevision(db,me,data,action??'restore',now);
       if(!saved.meta.changes)return error('保存内容が変わりました。もう一度操作してください。',409);
@@ -529,8 +538,8 @@ export async function accountApi(request, env, audit = {}) {
     }
   }
   if (path === '/api/dome' && method === 'PUT') {
-    const old=JSON.parse(me.dome);
-    const { buildVersion=0,floorColor=old.floorColor??'#eaf4ff',floorImage=old.floorImage??'',drive=old.drive??[],driveVersion=0,toolOrder:requestedOrder=old.toolOrder??null,shortcuts:requestedKeys=old.shortcuts??{},transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = await read(request, 14*quota);
+    const old=decodeDome(me.dome);
+    const { buildVersion=0,floorColor=old.floorColor??'#eaf4ff',floorImage=old.floorImage??'',drive=old.drive??[],driveVersion=0,toolOrder:requestedOrder=old.toolOrder??null,shortcuts:requestedKeys=old.shortcuts??{},transparent, lights = true, gravity = 21, objects: items, title = '', accent = 'violet' } = unpackUpload(await read(request, 14*quota));
     if(buildVersion!==(old.buildVersion??0))return error('他の人が建築を変更しました。最新の配置を読み直します。',409);
     if(typeof floorColor!=='string'||!/^#[a-f0-9]{6}$/i.test(floorColor)||typeof floorImage!=='string'||(floorImage&&!imageUrl(floorImage)))return error('床の設定が無効です。');
     if (!Number.isFinite(gravity) || gravity < 2 || gravity > 60 || typeof lights !== 'boolean' || typeof transparent !== 'boolean' || !validObjects(items,Array.isArray(drive)?drive.filter(Boolean):[]) || typeof title !== 'string' ||
@@ -561,7 +570,7 @@ export async function accountApi(request, env, audit = {}) {
       const vault=await storeAssets(env,old,drive,created);
       const changed=JSON.stringify(shortcuts)!==JSON.stringify(old.shortcuts??{})||JSON.stringify(drive)!==JSON.stringify(old.drive??[])||JSON.stringify(toolOrder)!==JSON.stringify(old.toolOrder??null);
       const avatarBytes=avatarSize(me.avatar_config);
-      const data=JSON.stringify({railLayout:true,buildVersion:buildVersion+Number(JSON.stringify(items)!==JSON.stringify(old.objects??[])),floorColor,floorImage,transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,shortcuts,vault,driveVersion:driveVersion+Number(changed)});
+      const data=encodeDome({railLayout:true,buildVersion:buildVersion+Number(JSON.stringify(items)!==JSON.stringify(old.objects??[])),floorColor,floorImage,transparent,lights,gravity,objects:items,title:title.trim(),accent,drive,toolOrder,shortcuts,vault,driveVersion:driveVersion+Number(changed)});
       if(encoder.encode(data).length+avatarBytes>quota)return error(env.UPLOADTHING_TOKEN?'保存容量 1 MiB を超えます。':'保存容量 1 MiB を超えます。大型ファイルには UPLOADTHING_TOKEN が必要です。',413);
       const saved=await saveRevision(db,me,data,'owner',now);
       const row=saved.meta.changes?{...me,dome:data}:null;
