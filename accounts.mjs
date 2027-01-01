@@ -1,6 +1,6 @@
 import {saveRevision,listRevisions,restoreItems,historyStep} from './build-history.mjs';
 import { storeAssets, getAsset, removeAssets, geometry } from './external.mjs';
-import { inboxApi, notification } from './inbox.mjs';
+import { messagesSql, notificationsSql, inboxApi, notification } from './inbox.mjs';
 import { validAvatarSettings } from './validate-avatar.mjs';
 import { clientAvatar, imageUrl, uploadDriveImage, storeImages } from './imgbb.mjs';
 const encoder = new TextEncoder();
@@ -410,7 +410,11 @@ export async function accountApi(request, env, audit = {}) {
   if (method === 'GET' && path === '/api/domes') {
     const after = Number(url.searchParams.get('after') || 0);
     if (!Number.isSafeInteger(after) || after < 0) return error('カーソルが無効です。');
-    const { results } = await query("SELECT id,name,slot,json_remove(dome,'$.drive','$.vault','$.toolOrder','$.shortcuts') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after).all();
+    const directory = query("SELECT id,name,slot,json_remove(dome,'$.drive','$.vault','$.toolOrder','$.shortcuts') AS dome FROM users WHERE slot>? ORDER BY slot LIMIT 81", after);
+    const sync = !after && url.searchParams.has("sync");
+    const [{results},history,notices] = sync
+      ? await db.batch([directory,query(messagesSql,me.id),query(notificationsSql,me.id)])
+      : [await directory.all()];
     let pendingInvites,activeInvites;
     if(!after&&url.searchParams.has('incoming')){
       await ensureInvites(db);
@@ -419,6 +423,7 @@ export async function accountApi(request, env, audit = {}) {
       pendingInvites=(await query('SELECT invites.token,users.name FROM invites JOIN users ON users.id=invites.owner WHERE recipient=? AND delivered=0 AND enabled=1 AND starts<=? AND expires>? ORDER BY starts DESC LIMIT 30',me.id,now,now).all()).results;
     }
     return json({
+      messages:history?.results.reverse(),notifications:notices?.results,
       activeInvites,pendingInvites,domes: results.slice(0, 80).map(row => {
         const { objects, ...dome } = publicDome(row);
         return dome.transparent ? { ...dome, visibleObjects: objects } : dome;

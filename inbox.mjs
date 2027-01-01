@@ -1,3 +1,5 @@
+export const notificationsSql = "SELECT seq,kind,subject,reference,seen,created_at AS time FROM notifications WHERE owner=? ORDER BY seq DESC LIMIT 100";
+export const messagesSql = "SELECT id,mode,author,peer,peer_name AS peerName,outgoing,body,created_at AS time FROM message_history WHERE owner=? ORDER BY seq DESC LIMIT 100";
 const json = (data, status = 200) => Response.json(data, {
   status, headers: {'Cache-Control':'no-store'}
 });
@@ -33,7 +35,7 @@ export async function inboxApi(request, url, db, me, now, read) {
       owner,id,mode,author,peer,peerName,outgoing,body,now);
   if (path === '/api/messages') {
     if (method === 'GET') {
-      const {results} = await q('SELECT id,mode,author,peer,peer_name AS peerName,outgoing,body,created_at AS time FROM message_history WHERE owner=? ORDER BY seq DESC LIMIT 100',me.id).all();
+      const {results} = await q(messagesSql,me.id).all();
       return json({messages:results.reverse()});
     }
     if (method === 'POST') {
@@ -69,7 +71,7 @@ export async function inboxApi(request, url, db, me, now, read) {
   }
   if (path === '/api/notifications') {
     if (method === 'GET') {
-      const {results} = await q('SELECT seq,kind,subject,reference,seen,created_at AS time FROM notifications WHERE owner=? ORDER BY seq DESC LIMIT 100',me.id).all();
+      const {results} = await q(notificationsSql,me.id).all();
       return json({notifications:results});
     }
     if (method === 'PUT') {

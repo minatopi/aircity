@@ -277,7 +277,11 @@ test('reissuing a direct invitation keeps one token and refreshes rights after r
   assert.equal(db.prepare('SELECT count(*) n FROM invites WHERE owner=? AND recipient=?').get(a.dome.id,b.dome.id).n,1);
   advance(3*86400000);
   const login=await (await request('login','POST',{name:'friend',password:'hello123'})).json();
-  const list=await (await request('domes?incoming=1','GET',undefined,login.token)).json();
+  const list=await (await request('domes?incoming=1&sync=1','GET',undefined,login.token)).json();
+  for(const key of ['messages','notifications']){
+    const single=await (await request(key,'GET',undefined,login.token)).json();
+    assert.deepEqual(list[key],single[key]);
+  }
   assert.equal(list.activeInvites[0].token,first.invite);
   const data=await (await request('visit?invite='+first.invite,'GET',undefined,login.token)).json();
   assert.equal(data.canEdit,true);
