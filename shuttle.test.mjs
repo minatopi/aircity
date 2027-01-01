@@ -339,3 +339,16 @@ test('undo and redo step through saves and a new edit discards the redo branch',
   await step('undo',2);await step('undo',1);await step('undo',undefined);await step('undo',null);
   advance(86400000);await step('redo',null);
 });
+
+test('RTC delivers batched ICE candidates in order and clears the inbox',async t=>{
+  const {room}=await fixture(t);
+  const call=async(action,id,body)=>(await room.fetch(new Request('https://local/rtc/'+action,{
+    method:body?'POST':'GET',headers:{Authorization:'Bearer '+id},body:JSON.stringify(body)
+  }))).json();
+  const {id:from}=await call('join',null,{});
+  const {id:to}=await call('join',null,{});
+  const candidates=['first','second','third'].map(candidate=>({candidate}));
+  await call('signal',from,{to,candidate:candidates[0],extraCandidates:candidates.slice(1)});
+  assert.deepEqual((await call('poll',to)).messages,candidates.map(candidate=>({from,candidate})));
+  assert.deepEqual((await call('poll',to)).messages,[]);
+});

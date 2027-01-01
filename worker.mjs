@@ -216,8 +216,11 @@ export class Room {
         const target = members.get('peer:' + signal.to);
         if (target && target.inbox.length < 64) {
           const message = { from: id, candidate: signal.candidate, description: signal.description };
-          if (JSON.stringify([...target.inbox, message]).length < 65000) {
-            target.inbox.push(message);
+          const extra = signal.extraCandidates ?? [];
+          if (!Array.isArray(extra) || extra.length > 7) return json({},400);
+          const batch = [message,...extra.map(candidate=>({from:id,candidate}))];
+          if (target.inbox.length + batch.length <= 64 && JSON.stringify([...target.inbox,...batch]).length < 65000) {
+            target.inbox.push(...batch);
             await tx.put('peer:' + signal.to, target);
           }
         }
