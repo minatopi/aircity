@@ -12,7 +12,7 @@ const json = (data, status = 200, headers = {}) => Response.json(data, {
 const error = (message, status = 400, code) => json({ error: message, ...(code ? { code } : {}) }, status);
 const day = 86400000;
 const railTools=new Set(['rail-both','rail-right','rail-corner']);
-const objects = new Set(['door','locked-door','orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
+const objects = new Set(['sign','door','locked-door','orb', 'bench', 'tree', 'lamp', 'block', 'glass', 'stairs', 'planter', 'table', 'pillar', 'beacon', 'sofa']);
 
 // Only the public first page is reusable. Never cache account-specific rows.
 const directoryCache=new WeakMap();
@@ -34,7 +34,8 @@ async function ensureInvites(db){
 export function validObjects(items,drive=[]) {
   const tools=new Set(drive.filter(f=>f.kind==='obj'&&f.toolId).map(f=>'tool:'+f.toolId));
   return Array.isArray(items) && items.every(item =>
-    item && (item.type!=='locked-door'||uuid.test(item.lockId??'')) &&
+    item && (item.type==='sign' ? typeof item.text==='string'&&item.text.length<=40&&!!item.text.trim()&&!/[\x00-\x1f\x7f]/.test(item.text) : item.text===undefined) &&
+    (item.type!=='locked-door'||uuid.test(item.lockId??'')) &&
     (item.fence===undefined||(['block','glass','stairs'].includes(item.type)&&[0,1,2,3].includes(item.fence))) && (objects.has(item.type)||tools.has(item.type)) && (item.alwaysOn === undefined || (item.type === 'lamp' && typeof item.alwaysOn === 'boolean')) && Number.isFinite(item.x) && Number.isFinite(item.z) &&
     (Math.hypot(item.x,item.z)<=25||Math.hypot(Math.abs(item.x)+.5,Math.abs(item.z)+.5,((item.y??0)+1)/.77)<=34) && (item.y === undefined || (Number.isInteger(item.y) && (item.y >= 0 || item.y>=-4 && item.y<=-2 && item.x>=-12 && item.x<=3 && item.z>=10 && item.z<=21) && item.y <= 15)) && Number.isFinite(item.angle) && Math.abs(item.angle) <= 7);
 }
@@ -269,7 +270,7 @@ export async function accountApi(request, env, audit = {}) {
         const {objects:items,buildVersion}=unpackUpload(await read(request,quota+1024));
         if(buildVersion!==(d.buildVersion??0))return error('他の人が建築を変更しました。最新の配置を読み直します。',409);
         const shared=new Set((d.objects??[]).map(o=>o.type));
-        if(!validObjects(items,d.drive??[])||items.some(o=>Object.keys(o).some(k=>!['type','x','y','z','angle','fence','alwaysOn','lockId'].includes(k))||
+        if(!validObjects(items,d.drive??[])||items.some(o=>Object.keys(o).some(k=>!['type','x','y','z','angle','fence','alwaysOn','lockId','text'].includes(k))||
           o.type.startsWith('tool:')&&!shared.has(o.type)||
           (o.type!=='locked-door'&&o.lockId!==undefined)))return error('無効な配置です。');
         d.objects=items;d.buildVersion=buildVersion+1;

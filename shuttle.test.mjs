@@ -405,3 +405,20 @@ test('block runs preserve ordered placement, count, permissions and lazy preview
   const directory=await (await request('domes','GET',undefined,b.token)).json();
   assert.deepEqual(directory.domes.find(d=>d.id===a.dome.id).visibleObjects,objects);
 });
+
+test('editable sign text survives owner and guest saves with validation',async t=>{
+  const {a,b,request}=await fixture(t);
+  const sign={type:'sign',x:3,z:0,y:0,angle:0,text:'北住宅駅 →'};
+  const response=await request('dome','PUT',{...a.dome,transparent:false,objects:[sign],toolOrder:['block','sign']},a.token);
+  assert.equal(response.status,200);
+  const saved=await response.json();
+  assert.deepEqual(saved.objects,[sign]);
+  assert(saved.toolOrder.includes('sign'));
+  const {invite}=await (await request('invite','POST',{recipient:b.dome.id},a.token)).json();
+  await request('invite','PUT',{token:invite,canEdit:true},a.token);
+  const edit=text=>request('visit?invite='+invite,'PUT',{objects:[{...sign,text}],buildVersion:saved.buildVersion},b.token);
+  for(const text of [' ',null,5,'x'.repeat(41),'a\nb'])assert.equal((await edit(text)).status,400);
+  assert.equal((await edit('受付はこちら')).status,200);
+  const owner=(await (await request('me','GET',undefined,a.token)).json()).dome;
+  assert.equal(owner.objects[0].text,'受付はこちら');
+});
